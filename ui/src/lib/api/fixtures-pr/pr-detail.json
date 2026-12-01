@@ -43,6 +43,8 @@
   "policies": [
     {
       "blocking": true,
+      "buildId": 42,
+      "kind": "Build",
       "name": "Build",
       "status": "pending",
       "url": null
@@ -69,8 +71,13 @@
   "webUrl": "https://example.test/pr/5",
   "workItems": [
     {
+      "acceptanceCriteria": null,
+      "description": null,
       "id": 7,
-      "url": "https://example.test/wi/7"
+      "state": "Active",
+      "title": "Arreglar el login",
+      "url": "https://example.test/wi/7",
+      "workItemType": "Bug"
     }
   ]
 }

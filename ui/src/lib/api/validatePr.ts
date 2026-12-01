@@ -16,12 +16,28 @@ export const prStrategy = oneOf('merge', 'squash', 'rebase', 'rebaseMerge');
 
 export const prReviewer = obj({ user: prUser, vote: prVote, required: bool });
 
-export const prPolicyCheck = obj({
-  name: str,
-  status: oneOf('passing', 'failing', 'pending', 'notApplicable', 'broken'),
-  blocking: nullable(bool),
-  url: nullable(str)
-});
+export const prPolicyCheck = obj(
+  {
+    name: str,
+    status: oneOf('passing', 'failing', 'pending', 'notApplicable', 'broken'),
+    blocking: nullable(bool),
+    url: nullable(str)
+  },
+  // Tipo de política y build asociado (Azure DevOps); el proveedor puede no enviarlos.
+  { kind: nullable(str), buildId: nullable(int) }
+);
+
+/** Work item de la PR: el detalle (título, estado…) solo llega con `work_item_details`. */
+export const prWorkItem = obj(
+  { id: int, url: nullable(str) },
+  {
+    title: nullable(str),
+    state: nullable(str),
+    workItemType: nullable(str),
+    description: nullable(str),
+    acceptanceCriteria: nullable(str)
+  }
+);
 
 export const prChecksSummary = obj({ passing: int, failing: int, pending: int });
 
@@ -56,7 +72,7 @@ export const pullRequestDetail = obj({
   ...summaryShape,
   description: str,
   policies: arr(prPolicyCheck),
-  workItems: arr(obj({ id: int, url: nullable(str) })),
+  workItems: arr(prWorkItem),
   commits: arr(obj({ sha: str, subject: str, author: str, date: nullable(str) })),
   files: arr(prFileChange),
   sourceCommit: nullable(str),

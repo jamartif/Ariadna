@@ -91,6 +91,10 @@ export interface PrPolicyCheck {
   /** `null` si el proveedor no lo dice (GitHub REST). */
   blocking: boolean | null;
   url: string | null;
+  /** Tipo de política de Azure DevOps (Build, Minimum reviewers, …). */
+  kind?: string | null;
+  /** Build asociado al veredicto, si la política es de compilación. */
+  buildId?: number | null;
 }
 
 export interface PrChecksSummary {
@@ -120,6 +124,12 @@ export interface PullRequestSummary {
 export interface PrWorkItem {
   id: number;
   url: string | null;
+  /** Título y estado, cuando el proveedor los trae (`work_item_details`). */
+  title?: string | null;
+  state?: string | null;
+  workItemType?: string | null;
+  description?: string | null;
+  acceptanceCriteria?: string | null;
 }
 
 export interface PrCommit {

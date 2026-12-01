@@ -1,5 +1,6 @@
 {
   "capabilities": {
+    "aiReview": false,
     "autoComplete": false,
     "draft": true,
     "provider": "github",
