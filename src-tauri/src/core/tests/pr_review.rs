@@ -542,7 +542,8 @@ async fn un_comentario_con_linea_fuera_del_diff_sale_sin_ancla() {
 /// Un `.env` en la PR no se envía al backend y sale como hallazgo `critical` local.
 #[tokio::test]
 async fn el_env_no_se_envia_al_modelo_y_sale_como_hallazgo_critical() {
-    let secreto = "AKIA_NUNCA_DEBE_SALIR_0123456789";
+    // Cadena obviamente falsa y sin forma de credencial: gitleaks no debe marcarla.
+    let secreto = "NO-ES-UNA-CLAVE-REAL";
     let files = vec![
         fichero(
             ".env",

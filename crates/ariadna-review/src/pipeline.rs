@@ -953,7 +953,8 @@ mod tests {
 
     #[tokio::test]
     async fn el_env_no_se_envia_al_modelo_y_aparece_como_critical_local() {
-        let secreto = "AKIAABCDEFGHIJKLMNOP";
+        // Falsa a propósito y sin forma de credencial (nada de prefijos tipo AKIA).
+        let secreto = "NO-ES-UNA-CLAVE-REAL";
         let files = vec![
             fichero(
                 ".env",
