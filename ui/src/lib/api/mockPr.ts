@@ -6,6 +6,7 @@
 
 import { makeHunk } from './mockData';
 import type { PullRequestApi } from './prApi';
+import type { AiReviewCheckVerdict, AiReviewComment, AiReviewEvent, AiReviewFileWalkthrough, AiReviewPhase, AiReviewReport, AiReviewSynthesis } from './prReviewTypes';
 import type {
   AiPrConflictOptions,
   PrConflictApplied,
@@ -44,6 +45,8 @@ export interface MockPrDeps {
   /** Doble de la confirmación nativa. */
   confirm(message: string): boolean;
   now(): Date;
+  /** Emite un evento Rust → UI (progreso de «Revisar con IA»). */
+  emit(event: 'ai-review-progress', payload: AiReviewEvent): void;
 }
 
 function err(code: ApiErrorCode, message: string, detail?: string): ApiError {
@@ -75,7 +78,9 @@ function capabilities(provider: RemoteProviderId): PrCapabilities {
     autoComplete: azure,
     resolveThreads: true,
     workItems: azure,
-    draft: true
+    draft: true,
+    // «Revisar con IA» solo se habilita en Azure DevOps (decisión 4 del plan §8.4).
+    aiReview: azure
   };
 }
 
@@ -216,6 +221,143 @@ function summaryOf(d: PullRequestDetail): PullRequestSummary {
   };
 }
 
+// ---- «Revisar con IA»: informe de ejemplo de 12 ficheros (mismo número que el fixture de Rust) ----
+
+const REVIEW_FILES: AiReviewFileWalkthrough[] = [
+  { path: 'crates/ariadna-review/src/lib.rs', walkthrough: 'Punto de entrada del crate nuevo: tipos del informe y errores.', changeKind: 'feature', additions: 210, deletions: 0, status: 'reviewed' },
+  { path: 'crates/ariadna-review/src/pipeline.rs', walkthrough: 'Orquesta el pipeline: recoger, trocear, revisar por bloque y sintetizar.', changeKind: 'feature', additions: 340, deletions: 0, status: 'reviewed' },
+  { path: 'crates/ariadna-review/src/chunk.rs', walkthrough: 'Empaquetado voraz de ficheros en bloques por presupuesto de tokens.', changeKind: 'feature', additions: 180, deletions: 0, status: 'reviewed' },
+  { path: 'crates/ariadna-review/src/anchor.rs', walkthrough: 'Valida las líneas citadas por el modelo contra los hunks reales del diff.', changeKind: 'feature', additions: 150, deletions: 0, status: 'reviewed' },
+  { path: 'crates/ariadna-review/src/checks.rs', walkthrough: 'Checks deterministas: tamaño, tests tocados y ficheros sensibles.', changeKind: 'feature', additions: 120, deletions: 0, status: 'reviewed' },
+  { path: 'crates/ariadna-review/src/numbered.rs', walkthrough: 'Renumera el diff con líneas N/O para que el modelo cite líneas reales.', changeKind: 'feature', additions: 95, deletions: 0, status: 'reviewed' },
+  { path: 'src-tauri/src/core/pr_review_ops.rs', walkthrough: 'Comandos IPC de la revisión y emisión del evento de progreso.', changeKind: 'feature', additions: 260, deletions: 0, status: 'reviewed' },
+  { path: 'crates/ariadna-hosting/src/azure.rs', walkthrough: 'Iteraciones, políticas y work items ampliados para el contexto de revisión.', changeKind: 'feature', additions: 140, deletions: 12, status: 'reviewed' },
+  { path: 'ui/src/lib/stores/prReview.svelte.ts', walkthrough: 'Estado por pestaña de la revisión y suscripción al evento de progreso.', changeKind: 'feature', additions: 190, deletions: 0, status: 'reviewed' },
+  { path: 'ui/src/lib/components/PrAiReviewPanel.svelte', walkthrough: 'Panel del informe: veredicto, checks, recorrido y hallazgos.', changeKind: 'feature', additions: 310, deletions: 0, status: 'reviewed' },
+  { path: 'ui/src/lib/api/prReviewTypes.ts', walkthrough: 'Tipos del contrato del informe y sus validadores.', changeKind: 'feature', additions: 220, deletions: 0, status: 'reviewed' },
+  { path: 'docs/ipc.md', walkthrough: 'Documenta los tres comandos nuevos y el evento de progreso.', changeKind: 'docs', additions: 40, deletions: 2, status: 'reviewed' }
+];
+
+const REVIEW_COMMENTS: AiReviewComment[] = [
+  {
+    id: 'c-anchor',
+    path: 'crates/ariadna-review/src/pipeline.rs',
+    side: 'new',
+    startLine: 84,
+    endLine: 86,
+    anchor: { path: 'crates/ariadna-review/src/pipeline.rs', line: 86, side: 'new' },
+    onContext: false,
+    category: 'bug',
+    severity: 'major',
+    title: 'Posible pánico si el diff llega vacío',
+    body: '`run` hace `chunks[0]` sin comprobar que haya bloques; con un diff vacío pánica antes de emitir el primer evento de progreso.',
+    suggestion: { replacement: 'let first = chunks.first().ok_or(AiError::EmptyDiff)?;', language: 'rust' },
+    confidence: 0.82
+  },
+  {
+    id: 'c-general',
+    path: 'docs/ipc.md',
+    side: 'new',
+    startLine: null,
+    endLine: null,
+    anchor: null,
+    onContext: false,
+    category: 'docs',
+    severity: 'minor',
+    title: 'Falta el evento de progreso en la tabla de eventos',
+    body: 'La tabla de eventos de `ipc.md` no lista `ai-review-progress`; quien integre la UI no sabrá que existe ni qué `kind` trae.',
+    suggestion: null,
+    confidence: 0.9
+  },
+  {
+    id: 'c-nit',
+    path: 'ui/src/lib/stores/prReview.svelte.ts',
+    side: 'new',
+    startLine: 42,
+    endLine: 42,
+    anchor: { path: 'ui/src/lib/stores/prReview.svelte.ts', line: 42, side: 'new' },
+    onContext: true,
+    category: 'style',
+    severity: 'nit',
+    title: 'Nombre de variable poco claro',
+    body: '`st` podría llamarse `fileState` para no confundirlo con el estado del informe.',
+    suggestion: null,
+    confidence: 0.6
+  }
+];
+
+const REVIEW_CHECKS: AiReviewCheckVerdict = {
+  status: 'fail',
+  azure: [
+    { name: 'Build', status: 'passing', blocking: true, url: null },
+    { name: 'Revisores mínimos', status: 'pending', blocking: true, url: null }
+  ],
+  builds: [{ id: 4210, name: 'CI — ariadna', status: 'passing', url: null, failedTask: null }],
+  local: [
+    { id: 'size', name: 'Tamaño de la PR', status: 'pass', detail: '12 archivos y 2045 líneas cambiadas.' },
+    { id: 'tests', name: 'Código sin tests', status: 'fail', detail: 'Cambios en src/** sin ninguna ruta de test en la PR.' },
+    { id: 'sensitive', name: 'Ficheros sensibles', status: 'pass', detail: null }
+  ],
+  aiBlocking: 1
+};
+
+const REVIEW_SYNTHESIS: AiReviewSynthesis = {
+  summary:
+    '## Resumen\n\nAñade la revisión de pull requests con IA para Azure DevOps: un pipeline en el crate nuevo `ariadna-review` que trocea el diff por fichero, pide una revisión estructurada al modelo y compone un informe con veredicto, recorrido por fichero y hallazgos anclados al diff.\n\nLa PR está bien dividida (motor, comandos e interfaz); el riesgo principal está en la validación de anclas y en los bloques que no validen.',
+  riskLevel: 'medium',
+  intentMatches: 'partial',
+  intentNotes: 'Cubre lo descrito en el plan salvo los builds y estados de la PR, que quedan para la fase siguiente.',
+  walkthroughGroups: [
+    { title: 'Motor de revisión (ariadna-review)', paths: REVIEW_FILES.slice(0, 6).map((f) => f.path) },
+    { title: 'Comandos y cliente Azure DevOps', paths: [REVIEW_FILES[6]!.path, REVIEW_FILES[7]!.path] },
+    { title: 'Interfaz', paths: [REVIEW_FILES[8]!.path, REVIEW_FILES[9]!.path, REVIEW_FILES[10]!.path] },
+    { title: 'Documentación', paths: [REVIEW_FILES[11]!.path] }
+  ],
+  missingTests: [{ area: 'ariadna-review (chunking)', why: 'El bin packing no tiene pruebas con ficheros gigantes partidos por hunks.' }],
+  highlights: ['La validación de anclas evita comentarios en líneas que no existen en el diff.']
+};
+
+const PARTIAL_SYNTHESIS: AiReviewSynthesis = {
+  summary: 'Revisión cancelada antes de terminar: esto es lo revisado hasta el momento.',
+  riskLevel: 'medium',
+  intentMatches: 'unknown',
+  intentNotes: null,
+  walkthroughGroups: [],
+  missingTests: [],
+  highlights: []
+};
+
+function reviewReport(d: PullRequestDetail, doneFiles: number, partial: boolean, now: Date): AiReviewReport {
+  const files = REVIEW_FILES.slice(0, Math.min(doneFiles, REVIEW_FILES.length));
+  const comments = REVIEW_COMMENTS.filter((c) => files.some((f) => f.path === c.path));
+  return {
+    id: `rev-${d.id}-${now.getTime()}`,
+    prId: d.id,
+    sourceCommit: d.sourceCommit ?? '',
+    iterationId: 3,
+    createdAt: now.getTime(),
+    backend: 'cli:claude',
+    partial,
+    checks: REVIEW_CHECKS,
+    synthesis: partial ? PARTIAL_SYNTHESIS : REVIEW_SYNTHESIS,
+    files,
+    comments,
+    stats: {
+      files: files.length,
+      blocks: Math.max(1, Math.ceil(files.length / 5)),
+      inputTokens: files.length * 3_900,
+      outputTokens: files.length * 510,
+      durationMs: partial ? files.length * 850 : 21_400,
+      truncated: false
+    },
+    excluded: partial ? [] : ['.env.local', 'Cargo.lock']
+  };
+}
+
+/** Pausa entre pasos de la revisión simulada: bastante más corta que una revisión real. */
+const REVIEW_STEP_MS = 25;
+const reviewSleep = (ms = REVIEW_STEP_MS) => new Promise<void>((r) => setTimeout(r, ms));
+
 const REJECTIONS: PrVote[] = ['reject', 'waitForAuthor'];
 
 export function createMockPullRequests(deps: MockPrDeps): PullRequestApi {
@@ -268,6 +410,10 @@ export function createMockPullRequests(deps: MockPrDeps): PullRequestApi {
   const requireActive = (d: PullRequestDetail) => {
     if (d.state !== 'active') throw err('POLICY', `La PR #${d.id} ya no está abierta.`);
   };
+
+  // Revisión con IA: una revisión en curso por pestaña y el último informe por PR.
+  const reviewRuns = new Map<string, { cancelled: boolean }>();
+  const reviewReports = new Map<string, AiReviewReport>();
 
   return {
     async pullRequestSupport(tabId): Promise<PrSupport> {
@@ -516,6 +662,61 @@ export function createMockPullRequests(deps: MockPrDeps): PullRequestApi {
           if (!ok) return { done: false, branch: d.sourceBranch, files: [], mergeReady: false };
           mockAppliedConflicts.push({ id, files: resolutions.map((r) => r.path) });
           return { done: true, branch: d.sourceBranch, files: resolutions.map((r) => r.path), mergeReady: true };
+        },
+
+        async aiReviewPullRequest(tabId, id): Promise<AiReviewReport> {
+          const s = await store(tabId);
+          const d = find(s, id).detail;
+          if (deps.scenario === 'ai-disabled') throw err('AI_DISABLED', 'La IA está desactivada en los ajustes de Ariadna.');
+          if (deps.scenario === 'ai-quota') throw err('AI_QUOTA', 'El proveedor ha alcanzado su límite de uso.');
+          // Una revisión por pestaña: la nueva cancela a la anterior, como Rust.
+          const run = { cancelled: false };
+          reviewRuns.set(tabId, run);
+          const reviewId = `rev-${id}-${deps.now().getTime()}`;
+          const send = (e: AiReviewEvent) => deps.emit('ai-review-progress', e);
+          const phase = (p: AiReviewPhase) => send({ kind: 'phase', tabId, reviewId, phase: p });
+          try {
+            phase('collect');
+            await reviewSleep(REVIEW_STEP_MS * 2);
+            phase('checks');
+            await reviewSleep(REVIEW_STEP_MS * 2);
+            phase('review');
+            const total = REVIEW_FILES.length;
+            let done = 0;
+            for (const f of REVIEW_FILES) {
+              if (run.cancelled) break;
+              send({ kind: 'fileStarted', tabId, reviewId, paths: [f.path], done, total });
+              await reviewSleep();
+              if (run.cancelled) break;
+              done += 1;
+              send({ kind: 'fileDone', tabId, reviewId, paths: [f.path], done, total });
+              const found = REVIEW_COMMENTS.filter((c) => c.path === f.path);
+              if (found.length > 0) send({ kind: 'partialComments', tabId, reviewId, comments: clone(found) });
+              if (done % 4 === 0) send({ kind: 'tokens', tabId, reviewId, input: done * 3_900, output: done * 510 });
+            }
+            if (!run.cancelled) {
+              phase('synthesis');
+              await reviewSleep(REVIEW_STEP_MS * 2);
+              phase('done');
+            }
+            const report = reviewReport(d, done, run.cancelled, deps.now());
+            send({ kind: 'finished', tabId, reviewId, ok: !run.cancelled, error: null });
+            reviewReports.set(`${tabId}:${id}`, report);
+            return clone(report);
+          } finally {
+            if (reviewRuns.get(tabId) === run) reviewRuns.delete(tabId);
+          }
+        },
+
+        async aiReviewCancel(tabId): Promise<void> {
+          const run = reviewRuns.get(tabId);
+          if (run) run.cancelled = true;
+        },
+
+        async aiReviewGet(tabId, id): Promise<AiReviewReport | null> {
+          await store(tabId);
+          const r = reviewReports.get(`${tabId}:${id}`);
+          return r ? clone(r) : null;
         }
   };
 }

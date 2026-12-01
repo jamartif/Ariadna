@@ -80,15 +80,19 @@ export const prReviewThread = obj({
   canResolve: bool
 });
 
-export const prCapabilities = obj({
-  provider,
-  votes: arr(prVote),
-  strategies: arr(prStrategy),
-  autoComplete: bool,
-  resolveThreads: bool,
-  workItems: bool,
-  draft: bool
-});
+export const prCapabilities = obj(
+  {
+    provider,
+    votes: arr(prVote),
+    strategies: arr(prStrategy),
+    autoComplete: bool,
+    resolveThreads: bool,
+    workItems: bool,
+    draft: bool
+  },
+  // alpha.18: opcional hasta que Rust añada `Capabilities.ai_review` a los fixtures.
+  { aiReview: bool }
+);
 
 export const prSupport = obj({
   supported: bool,

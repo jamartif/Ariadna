@@ -231,6 +231,11 @@ export interface PrCapabilities {
   resolveThreads: boolean;
   workItems: boolean;
   draft: boolean;
+  /**
+   * «Revisar con IA» (alpha.18): `true` solo en Azure DevOps. Opcional porque Rust puede
+   * tardar en enviarlo; ausente = no admitido.
+   */
+  aiReview?: boolean;
 }
 
 /** `pull_request_support` (PR-01). Sin red. */

@@ -16,6 +16,7 @@ import type {
   PullRequestDetail,
   PullRequestPage
 } from './prTypes';
+import type { AiReviewOptions, AiReviewReport } from './prReviewTypes';
 
 /**
  * Comandos de pull request (`docs/ipc.md`, «Pull requests»). Todos rechazan con `ApiError`
@@ -68,4 +69,15 @@ export interface PullRequestApi {
       id: number,
       resolutions: PrConflictResolution[]
     ): Promise<PrConflictApplied>;
+    /**
+     * «Revisar con IA» (alpha.18, solo Azure DevOps): lanza la revisión con el backend
+     * configurado y resuelve con el informe final (`partial: true` si se cancela a mitad).
+     * El progreso llega por el evento `ai-review-progress`. Rechaza con `AI_DISABLED`,
+     * `AI_CONSENT_REQUIRED`, `AI_REVIEW_TOO_LARGE`…
+     */
+    aiReviewPullRequest(tabId: string, id: number, options: AiReviewOptions): Promise<AiReviewReport>;
+    /** Cancela la revisión en curso de la pestaña; el informe parcial se conserva. */
+    aiReviewCancel(tabId: string): Promise<void>;
+    /** Último informe guardado de la PR en esa pestaña, o `null` si no hay ninguno. */
+    aiReviewGet(tabId: string, id: number): Promise<AiReviewReport | null>;
   }

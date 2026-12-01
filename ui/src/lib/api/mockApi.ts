@@ -2341,7 +2341,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       remotesOf: (tabId) => repoOf(tabId).remotes.map((r) => ({ name: r.name, fetchUrl: r.fetchUrl })),
       delay: () => delay(Math.min(latency, 60)),
       confirm: (m) => confirmFn(m),
-      now
+      now,
+      emit: (event, payload) => emit(event, payload)
     }),
 
     async listen<K extends keyof ApiEvents>(event: K, handler: (payload: ApiEvents[K]) => void): Promise<Unlisten> {

@@ -19,7 +19,7 @@ import { remotesOf } from './remotes.svelte';
 import { toasts } from './toasts.svelte';
 import type { TabState } from './tab.svelte';
 
-export type PrDetailView = 'overview' | 'files' | 'conversation';
+export type PrDetailView = 'overview' | 'files' | 'conversation' | 'aiReview';
 export type PrBusy = 'vote' | 'complete' | 'abandon' | 'reopen' | 'comment' | 'resolve' | 'create' | 'push' | 'ai' | 'checkout';
 
 const AUTO_KEY = 'ariadna.pr.autorefresh.v1';
