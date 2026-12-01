@@ -655,6 +655,17 @@ async fn pr_conflicts(core: State<'_, AppCore>, tab_id: String, id: u64) -> Cmd<
     core.pr_conflicts(&tab_id, id).await
 }
 
+/// Borra los informes de revisión de IA guardados de una pestaña: de la PR indicada o de
+/// todas las de su remoto si `prId` es `null` (botón de ajustes, decisión 10 de §8.4).
+#[tauri::command]
+async fn ai_review_forget(
+    core: State<'_, AppCore>,
+    tab_id: String,
+    pr_id: Option<u64>,
+) -> Cmd<usize> {
+    core.ai_review_forget(&tab_id, pr_id).await
+}
+
 /// Alternativas de resolución de un fichero en conflicto (solo propone).
 #[tauri::command]
 async fn ai_pr_conflict_options(
@@ -1232,6 +1243,7 @@ pub fn run() {
             ai_commit_report,
             save_commit_report,
             pr_conflicts,
+            ai_review_forget,
             ai_pr_conflict_options,
             pr_apply_conflicts,
             ai_resolve_conflict,

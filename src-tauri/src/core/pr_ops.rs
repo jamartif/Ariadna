@@ -175,7 +175,7 @@ fn repo_label(info: &RemoteInfo) -> String {
 
 /// `origin` si admite PR; si no, el primer remoto que las admita; si ninguno, `origin` o el
 /// primero (para explicar por qué no hay soporte).
-fn pick_remote(remotes: &[Remote]) -> Option<&Remote> {
+pub(crate) fn pick_remote(remotes: &[Remote]) -> Option<&Remote> {
     let supports = |r: &&Remote| {
         RemoteInfo::parse(&r.fetch_url)
             .provider
