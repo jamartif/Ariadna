@@ -15,6 +15,7 @@ pub mod menu;
 mod merge_ops;
 mod pr_conflicts;
 mod pr_ops;
+pub mod pr_review_store;
 pub mod prompter;
 pub mod refs_ops;
 mod remote_ops;
@@ -54,6 +55,7 @@ pub use merge_ops::{
 pub use pr_ops::{
     CommentInput, PrAction, PrCheckout, PrDiff, PrOmitted, PrProviderFactory, PrSupport,
 };
+pub use pr_review_store::{PrReviewStore, StoredReport, STORED_REPORT_FORMAT};
 pub use prompter::Prompter;
 pub use refs_ops::ExtraRefs;
 pub use remote_ops::{RemoteView, WebTarget};
