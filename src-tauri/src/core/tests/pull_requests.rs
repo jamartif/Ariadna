@@ -75,10 +75,17 @@ fn detail(id: u64, state: PrState) -> PullRequestDetail {
             status: CheckStatus::Pending,
             blocking: Some(true),
             url: None,
+            kind: Some("Build".into()),
+            build_id: Some(42),
         }],
         work_items: vec![WorkItemRef {
             id: 7,
             url: Some("https://example.test/wi/7".into()),
+            title: Some("Arreglar el login".into()),
+            state: Some("Active".into()),
+            work_item_type: Some("Bug".into()),
+            description: None,
+            acceptance_criteria: None,
         }],
         commits: vec![PrCommit {
             sha: "abc".into(),
@@ -192,6 +199,7 @@ impl PullRequestProvider for Fake {
             resolve_threads: true,
             work_items: azure,
             draft: true,
+            ai_review: azure,
         }
     }
     async fn current_user(&self) -> HostingResult<PrUser> {
