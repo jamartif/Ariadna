@@ -138,6 +138,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ariadna-review"
+version = "0.1.0-alpha.17"
+dependencies = [
+ "ariadna-ai",
+ "ariadna-hosting",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AriadnaFileReview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "files"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "walkthrough", "comments"],
+        "properties": {
+          "path": { "type": "string" },
+          "walkthrough": { "type": "string", "maxLength": 600 },
+          "changeKind": { "enum": ["feature", "fix", "refactor", "test", "docs", "config", "chore"] },
+          "comments": {
+            "type": "array",
+            "maxItems": 15,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["side", "startLine", "endLine", "category", "severity", "title", "body", "confidence"],
+              "properties": {
+                "side": { "enum": ["new", "old"] },
+                "startLine": { "type": "integer", "minimum": 1 },
+                "endLine": { "type": "integer", "minimum": 1 },
+                "category": { "enum": ["bug", "logic", "security", "performance", "tests", "style", "maintainability", "docs"] },
+                "severity": { "enum": ["critical", "major", "minor", "nit"] },
+                "title": { "type": "string", "maxLength": 120 },
+                "body": { "type": "string", "maxLength": 2000 },
+                "suggestion": {
+                  "type": ["object", "null"],
+                  "additionalProperties": false,
+                  "required": ["replacement"],
+                  "properties": {
+                    "replacement": { "type": "string", "maxLength": 4000 },
+                    "language": { "type": "string" }
+                  }
+                },
+                "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
