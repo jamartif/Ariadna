@@ -100,6 +100,14 @@ pub struct PolicyCheck {
     /// `Some(true)` si bloquea la fusión; `None` si el proveedor no lo dice (GitHub REST).
     pub blocking: Option<bool>,
     pub url: Option<String>,
+    /// Tipo de política («Build», «Minimum reviewers», «Work item linking»…) si el proveedor
+    /// lo informa. Azure DevOps lo saca de `configuration.type`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Build asociado a la evaluación (`context.buildId` de Azure DevOps), para enlazar el
+    /// check con su build. GitHub no lo tiene.
+    #[serde(default)]
+    pub build_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +162,23 @@ pub struct PullRequestSummary {
 pub struct WorkItemRef {
     pub id: u64,
     pub url: Option<String>,
+    /// Título (`System.Title`); solo lo rellena `AzureDevOps::work_item_details`.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Estado (`System.State`: «New», «Done»…).
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Tipo (`System.WorkItemType`: «Bug», «Task»…).
+    #[serde(default)]
+    pub work_item_type: Option<String>,
+    /// Descripción en texto plano: Azure DevOps la devuelve en HTML y se convierte antes de
+    /// exponerla (nunca se renderiza como HTML).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Criterios de aceptación (`Microsoft.VSTS.Common.AcceptanceCriteria`), también en
+    /// texto plano.
+    #[serde(default)]
+    pub acceptance_criteria: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,4 +400,9 @@ pub struct Capabilities {
     pub resolve_threads: bool,
     pub work_items: bool,
     pub draft: bool,
+    /// El proveedor aporta el contexto que necesita la revisión de PR con IA (diff con topes
+    /// configurables, políticas con tipo/build, detalle de work items). Solo Azure DevOps por
+    /// ahora; GitHub queda para después de F4 del plan `ai-pr-review-azure-devops`.
+    #[serde(default)]
+    pub ai_review: bool,
 }
