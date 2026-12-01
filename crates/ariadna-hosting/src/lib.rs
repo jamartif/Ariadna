@@ -29,7 +29,7 @@ pub use auth::{
 pub use auth_host::{
     CliOutcome, CliRun, CliRunner, CliSession, CliSessionStatus, CliTool, SystemCli, CLI_TIMEOUT,
 };
-pub use azure::AzureDevOps;
+pub use azure::{AzureDevOps, DiffLimits};
 pub use device_flow::{
     DeviceCode, DeviceFlow, DeviceFlowConfig, DevicePoll, Endpoints, OAuthProvider, MAX_EXPIRES,
     MAX_INTERVAL, MIN_INTERVAL, SLOWDOWN_STEP,

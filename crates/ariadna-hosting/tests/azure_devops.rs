@@ -780,6 +780,251 @@ async fn diff_genera_parches_unificados_desde_las_versiones() {
         .contains("demasiado grande"));
 }
 
+// --- contexto de la revisión con IA (alpha.18) ------------------------------------------------
+
+/// Proveedor Azure DevOps concreto (sin `Box<dyn …>`): `work_item_details` y `diff_with_limits`
+/// son métodos propios del tipo, no del trait.
+fn azure(server: &MockServer, cfg: HttpConfig) -> AzureDevOps {
+    let info = RemoteInfo::parse("https://dev.azure.com/org/proj/_git/repo");
+    AzureDevOps::new(
+        &info,
+        Arc::new(StaticCredentials::pat(USER, TOKEN)),
+        ProviderSettings {
+            http: cfg,
+            api_base: Some(base_url(server, "/org")),
+        },
+    )
+    .expect("proveedor azure")
+}
+
+#[tokio::test]
+async fn politicas_rellenan_tipo_y_build_id() {
+    let server = MockServer::start().await;
+    ok(&server, "GET", &format!("{PRS}/9"), pr_json(9, "active")).await;
+    ok(
+        &server,
+        "GET",
+        "/org/proj/_apis/policy/evaluations",
+        json!({"value": [
+            {"status": "approved", "configuration": {"isBlocking": true,
+             "type": {"id": "fa4e907d-c16b-4dd4-8d05-ea8fed1f1ded", "displayName": "Minimum number of reviewers"}}},
+            {"status": "rejected", "configuration": {"isBlocking": true,
+             "type": {"id": "06034b9e-2d84-47db-ba3c-4d8c532f3d4e", "displayName": "Build"}},
+             "context": {"buildId": 4242}},
+            {"status": "queued", "configuration": {"isBlocking": false,
+             "type": {"id": "cbdcf3ea-8f0c-4c8c-9c8c-9d0b8f5c9c1f"}}}
+        ]}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/workitems"),
+        json!({"value": []}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/commits"),
+        json!({"value": []}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/iterations"),
+        json!({"value": []}),
+    )
+    .await;
+    let p = provider(&server, fast()).await;
+    let d = p.detail(9).await.unwrap();
+    // El tipo preferible es el nombre legible; el build llega por `context.buildId`.
+    assert_eq!(
+        d.policies[0].kind.as_deref(),
+        Some("Minimum number of reviewers")
+    );
+    assert_eq!(d.policies[0].build_id, None);
+    assert_eq!(d.policies[1].kind.as_deref(), Some("Build"));
+    assert_eq!(d.policies[1].build_id, Some(4242));
+    // Sin `displayName`, el tipo cae al id de la configuración.
+    assert_eq!(
+        d.policies[2].kind.as_deref(),
+        Some("cbdcf3ea-8f0c-4c8c-9c8c-9d0b8f5c9c1f")
+    );
+    assert_eq!(d.policies[2].status, CheckStatus::Pending);
+}
+
+#[tokio::test]
+async fn work_item_details_trocea_en_200_y_convierte_html() {
+    let server = MockServer::start().await;
+    // 250 ids → dos llamadas: 1..=200 y 201..=250 (límite documentado de 200 ids).
+    let first: String = (1..=200)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let second: String = (201..=250)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let wit = |ids: &str, items: Value| {
+        Mock::given(method("GET"))
+            .and(path("/org/_apis/wit/workitems"))
+            .and(query_param("ids", ids))
+            .and(query_param(
+                "fields",
+                "System.Title,System.WorkItemType,System.State,System.Description,Microsoft.VSTS.Common.AcceptanceCriteria",
+            ))
+            .and(query_param("api-version", "7.1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(items))
+            .expect(1)
+    };
+    wit(
+        &first,
+        json!({"count": 1, "value": [{
+            "id": 123,
+            "fields": {
+                "System.Title": "Corregir el desenfoque",
+                "System.WorkItemType": "Bug",
+                "System.State": "New",
+                "System.Description": "<div>Al abrir <b>ajustes</b> se desenfoca&nbsp;la lista.</div><div>Pasa en 4K.</div>",
+                "Microsoft.VSTS.Common.AcceptanceCriteria": "<p>La lista &quot;no&quot; se mueve &#128640;</p>"
+            }
+        }]}),
+    )
+    .mount(&server)
+    .await;
+    wit(
+        &second,
+        json!({"count": 1, "value": [{
+            "id": 124,
+            "fields": {"System.Title": "Solo título"}
+        }]}),
+    )
+    .mount(&server)
+    .await;
+    let ids: Vec<u64> = (1..=250).collect();
+    let items = azure(&server, fast())
+        .work_item_details(&ids)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    let a = &items[0];
+    assert_eq!(a.id, 123);
+    assert_eq!(a.title.as_deref(), Some("Corregir el desenfoque"));
+    assert_eq!(a.work_item_type.as_deref(), Some("Bug"));
+    assert_eq!(a.state.as_deref(), Some("New"));
+    // La descripción en HTML se convierte a texto plano: sin etiquetas, entidades
+    // decodificadas y un salto por bloque.
+    assert_eq!(
+        a.description.as_deref(),
+        Some("Al abrir ajustes se desenfoca la lista.\nPasa en 4K.")
+    );
+    assert_eq!(
+        a.acceptance_criteria.as_deref(),
+        Some("La lista \"no\" se mueve 🚀")
+    );
+    let b = &items[1];
+    assert_eq!(b.title.as_deref(), Some("Solo título"));
+    assert_eq!(b.description, None);
+    assert_eq!(b.state, None);
+    assert_eq!(b.work_item_type, None);
+}
+
+#[tokio::test]
+async fn work_item_details_degrada_con_403_sin_panico() {
+    let server = MockServer::start().await;
+    // El token no tiene el scope «Work Items (Read)»: como `policies`, se degrada.
+    err(
+        &server,
+        "GET",
+        "/org/_apis/wit/workitems",
+        403,
+        json!({"message": "VS403: sin permiso de work items"}),
+    )
+    .await;
+    let items = azure(&server, fast())
+        .work_item_details(&[7, 8])
+        .await
+        .unwrap();
+    assert!(items.is_empty());
+}
+
+#[tokio::test]
+async fn work_item_details_sin_ids_no_llama() {
+    let server = MockServer::start().await;
+    let az = azure(&server, fast());
+    assert!(az.work_item_details(&[]).await.unwrap().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn el_tope_de_archivos_del_diff_se_parametriza() {
+    let server = MockServer::start().await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/5/iterations"),
+        json!({"value": [
+            {"id": 1, "sourceRefCommit": {"commitId": "head1"}, "commonRefCommit": {"commitId": "base1"}}
+        ]}),
+    )
+    .await;
+    let entries: Vec<Value> = (0..4)
+        .map(|i| json!({"changeType": "edit", "item": {"path": format!("/f{i}.txt")}}))
+        .collect();
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/5/iterations/1/changes"),
+        json!({"changeEntries": entries}),
+    )
+    .await;
+    let item = |p: &'static str, v: &'static str, body: &'static str| {
+        Mock::given(method("GET"))
+            .and(path("/org/proj/_apis/git/repositories/repo/items"))
+            .and(query_param("path", p))
+            .and(query_param("versionDescriptor.version", v))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+    };
+    item("/f0.txt", "base1", "a\n").mount(&server).await;
+    item("/f0.txt", "head1", "b\n").mount(&server).await;
+    item("/f1.txt", "base1", "a\n").mount(&server).await;
+    item("/f1.txt", "head1", "b\n").mount(&server).await;
+    let az = azure(&server, fast());
+    // Tope 2: los dos primeros se comparan; el resto entra como `omitted` y no se pide.
+    let d = az
+        .diff_with_limits(5, DiffLimits { max_files: 2 })
+        .await
+        .unwrap();
+    assert_eq!(d.len(), 4);
+    assert!(d[0].patch.is_some());
+    assert!(d[1].patch.is_some());
+    assert!(d[2].patch.is_none());
+    assert!(d[3].patch.is_none());
+    assert!(d[2]
+        .omitted
+        .as_deref()
+        .unwrap()
+        .contains("primeros 2 archivos"));
+    assert!(d[3]
+        .omitted
+        .as_deref()
+        .unwrap()
+        .contains("primeros 2 archivos"));
+    // Solo los dos primeros archivos viajan al servidor (base + cabeza de cada uno).
+    let item_calls = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.as_str().contains("/items"))
+        .count();
+    assert_eq!(item_calls, 4);
+    // El tope por defecto sigue siendo el histórico: el trait `diff` no cambia.
+    assert_eq!(DiffLimits::default().max_files, 100);
+}
+
 // --- errores ---------------------------------------------------------------------------------
 
 #[tokio::test]
