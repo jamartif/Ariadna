@@ -104,6 +104,8 @@ impl EventSink for TauriSink {
             AppEvent::TabsChanged(p) => self.app.emit("tabs-changed", p),
             AppEvent::CloneProgress(p) => self.app.emit("clone-progress", p),
             AppEvent::Notice(p) => self.app.emit("notice", p),
+            // Progreso de la revisión de PR con IA (alpha.18): misma mecánica que el resto.
+            AppEvent::AiReview(p) => self.app.emit("ai-review-progress", p),
         };
         if let Err(e) = result {
             eprintln!("no se pudo emitir el evento: {e}");
