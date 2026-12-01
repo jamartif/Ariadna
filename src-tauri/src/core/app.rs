@@ -110,6 +110,10 @@ pub(crate) struct Inner {
     pub(crate) pr: super::pr_ops::PrService,
     /// Informes de revisión de PR guardados (uno por remoto + PR, en `pr-reviews/`).
     pub(crate) pr_review: super::pr_review_store::PrReviewStore,
+    /// Doble del backend LLM de la revisión de PR con IA (pruebas): cuando está,
+    /// `ai_review_pull_request` lo usa en lugar de construir el `CliBackend`.
+    #[cfg(test)]
+    pub(crate) review_backend: Mutex<Option<Arc<dyn ariadna_ai::LlmBackend>>>,
     next_tab: AtomicU64,
     /// ¿Ventana con el foco? El sondeo de respaldo solo corre enfocado.
     focused: Arc<AtomicBool>,
@@ -287,6 +291,8 @@ impl AppCore {
                 ai: AiService::new(&config.data_dir),
                 pr: super::pr_ops::PrService::new(),
                 pr_review: super::pr_review_store::PrReviewStore::new(config.data_dir.clone()),
+                #[cfg(test)]
+                review_backend: Mutex::new(None),
                 next_tab: AtomicU64::new(1),
                 focused: Arc::new(AtomicBool::new(true)),
                 watch_notice_sent: Arc::new(AtomicBool::new(false)),

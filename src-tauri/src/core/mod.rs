@@ -15,6 +15,7 @@ pub mod menu;
 mod merge_ops;
 mod pr_conflicts;
 mod pr_ops;
+mod pr_review_ops;
 pub mod pr_review_store;
 pub mod prompter;
 pub mod refs_ops;
@@ -32,13 +33,16 @@ pub use api::{
     AiAccounts, AiAccountsRequest, AiCommitOptions, AiCommitReport, AiCommitSuggestion,
     AiConflictSuggestion, AiContextPreview, AiExcludeReason, AiExcludedFile, AiLoginInfo,
     AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo, AiProviderState,
-    AiPullRequestOptions, AiPullRequestSuggestion, AiReviewCategory, AiReviewComment,
-    AiReviewEvent, AiReviewEventKind, AiReviewPhase, AiReviewSeverity, AiReviewSide,
-    AiReviewSuggestion, AiSettingsPatch, AiState, AmendDraft, ApiSessionEvent, ApiSessionEventKind,
-    ApiSnapshot, AppEvent, AppState, CloneProgressEvent, Closed, CommitResult, CredentialTest,
-    Done, EventSink, GitInfo, HunkArg, ModelPatch, NoticeEvent, OpenResult, PrConflictApplied,
-    PrConflictFile, PrConflictOption, PrConflictResolution, PrConflicts, SavedReport,
-    SnapshotEvent, TabInfo,
+    AiPullRequestOptions, AiPullRequestSuggestion, AiReviewBuild, AiReviewCategory,
+    AiReviewChangeKind, AiReviewCheckVerdict, AiReviewComment, AiReviewEvent, AiReviewEventKind,
+    AiReviewFileWalkthrough, AiReviewIntentMatch, AiReviewLocalCheck, AiReviewMissingTest,
+    AiReviewOptions, AiReviewPhase, AiReviewReport, AiReviewRisk, AiReviewSeverity, AiReviewSide,
+    AiReviewStats, AiReviewSuggestion, AiReviewSynthesis, AiReviewVerdict,
+    AiReviewWalkthroughGroup, AiReviewWalkthroughStatus, AiSettingsPatch, AiState, AmendDraft,
+    ApiSessionEvent, ApiSessionEventKind, ApiSnapshot, AppEvent, AppState, CloneProgressEvent,
+    Closed, CommitResult, CredentialTest, Done, EventSink, GitInfo, HunkArg, ModelPatch,
+    NoticeEvent, OpenResult, PrConflictApplied, PrConflictFile, PrConflictOption,
+    PrConflictResolution, PrConflicts, SavedReport, SnapshotEvent, TabInfo,
 };
 pub use app::{default_data_dir, locate_git, AppConfig, AppCore, CLOSE_GRACE, SOFT_TAB_LIMIT};
 pub use auth_ops::{
@@ -53,7 +57,8 @@ pub use merge_ops::{
     MergeState,
 };
 pub use pr_ops::{
-    CommentInput, PrAction, PrCheckout, PrDiff, PrOmitted, PrProviderFactory, PrSupport,
+    CommentInput, PrAction, PrCheckout, PrDiff, PrOmitted, PrProviderFactory, PrReviewExtras,
+    PrSupport,
 };
 pub use pr_review_store::{PrReviewStore, StoredReport, STORED_REPORT_FORMAT};
 pub use prompter::Prompter;

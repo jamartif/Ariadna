@@ -70,6 +70,7 @@ dependencies = [
  "ariadna-git",
  "ariadna-hosting",
  "ariadna-process",
+ "ariadna-review",
  "async-trait",
  "dunce",
  "muda",

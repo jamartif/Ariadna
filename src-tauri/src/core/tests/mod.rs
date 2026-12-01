@@ -9,6 +9,7 @@ mod destructive;
 mod errors;
 mod fixtures;
 mod merge;
+mod pr_review;
 mod pr_review_store;
 mod pull_requests;
 mod refs;

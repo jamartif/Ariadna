@@ -8,6 +8,7 @@ use ariadna_git::{
     AmendRefusal, Branch, ConflictFile, DiffHunk, DiffLine, GitPath, GitStatus, IntegrationState,
     RecentRepository, Remote, SessionEvent, SessionEventKind, SessionState, Snapshot,
 };
+use ariadna_hosting::{CheckStatus, PolicyCheck, ThreadAnchor};
 use serde::{Deserialize, Serialize};
 
 use super::error::ApiError;
@@ -272,11 +273,9 @@ pub struct CloneProgressEvent {
 
 /// Evento `ai-review-progress`: progreso de la revisión de una PR con IA (plan §3.9).
 ///
-/// Andamiaje de alpha.18: el tipo y su emisión están listos, pero la orquestación que lo
-/// produce (`pr_review_ops.rs`, con el crate `ariadna-review`) aún no existe. La revisión
-/// corre en su propia ranura de cancelación, así que estos eventos conviven con los
-/// `session-event` de las generaciones de la misma pestaña. Nunca llevan diff ni prompt:
-/// solo rutas, contadores y los comentarios ya validados.
+/// La revisión corre en su propia ranura de cancelación, así que estos eventos conviven
+/// con los `session-event` de las generaciones de la misma pestaña. Nunca llevan diff ni
+/// prompt: solo rutas, contadores y los comentarios ya validados.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiReviewEvent {
@@ -337,17 +336,25 @@ pub enum AiReviewPhase {
     Done,
 }
 
-/// Comentario de la revisión tal como viaja en `partialComments`: proyección IPC del
-/// `ReviewComment` del (futuro) crate `ariadna-review` (plan §3.6). Nunca lleva el diff ni
-/// el prompt: solo la ruta, las líneas y el texto propuesto por el modelo.
+/// Comentario de la revisión tal como viaja en `partialComments` y en el informe:
+/// proyección IPC del `ReviewComment` del crate `ariadna-review` (plan §3.6). Nunca
+/// lleva el diff ni el prompt: solo la ruta, las líneas y el texto propuesto por el
+/// modelo.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiReviewComment {
+    /// Hash estable de `(path, startLine, category, title)`: idempotencia al publicar.
+    pub id: String,
     pub path: String,
     /// Lado del diff al que apuntan las líneas.
     pub side: AiReviewSide,
-    pub start_line: u32,
-    pub end_line: u32,
+    /// Rango citado; `None` cuando el ancla no cayó en el diff (comentario de fichero).
+    pub start_line: Option<u32>,
+    pub end_line: Option<u32>,
+    /// Ancla validada contra el parche real; `None` = comentario general del fichero.
+    pub anchor: Option<ThreadAnchor>,
+    /// El ancla cae en líneas de contexto (no cambiadas) del hunk.
+    pub on_context: bool,
     pub category: AiReviewCategory,
     pub severity: AiReviewSeverity,
     pub title: String,
@@ -399,6 +406,203 @@ pub struct AiReviewSuggestion {
     pub replacement: String,
     /// Lenguaje para el resaltado (opcional).
     pub language: Option<String>,
+}
+
+/// Opciones de `ai_review_pull_request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiReviewOptions {
+    /// Incluir los hallazgos de severidad `nit` (§3.7).
+    pub include_nits: bool,
+    /// Severidad mínima de los hallazgos que se devuelven.
+    pub min_severity: AiReviewSeverity,
+    /// Idioma de los comentarios; `None` = el de la UI (decisión 5 de §8.4).
+    pub language: Option<String>,
+    /// Instrucciones del equipo (`.ariadna/review.md` de la rama destino), si las hay.
+    pub custom_instructions: Option<String>,
+}
+
+impl Default for AiReviewOptions {
+    fn default() -> Self {
+        Self {
+            include_nits: false,
+            min_severity: AiReviewSeverity::Minor,
+            language: None,
+            custom_instructions: None,
+        }
+    }
+}
+
+/// Informe final de una revisión de PR: proyección IPC del `ReviewReport` de
+/// `ariadna-review` (plan §3.6). Lo compone Rust, no el modelo. La IA solo propone:
+/// nada se publica en el proveedor sin una acción explícita del usuario.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewReport {
+    pub id: String,
+    pub pr_id: u64,
+    /// Commit de origen revisado: si la PR avanza, el informe queda obsoleto (`stale`).
+    pub source_commit: String,
+    pub iteration_id: Option<u64>,
+    /// Epoch Unix en milisegundos.
+    pub created_at: u64,
+    /// Backend que lo generó: «cli:claude», «anthropic:…», «openai:…».
+    pub backend: String,
+    /// La revisión se canceló o hubo bloques fallidos: el informe está incompleto.
+    pub partial: bool,
+    /// Solo `ai_review_get`: el `sourceCommit` guardado no es el actual de la PR.
+    /// `ai_review_pull_request` lo devuelve siempre a `false` (acaba de generarse).
+    pub stale: bool,
+    pub checks: AiReviewCheckVerdict,
+    pub synthesis: AiReviewSynthesis,
+    /// Incluye los omitidos, con su motivo en `walkthrough`.
+    pub files: Vec<AiReviewFileWalkthrough>,
+    /// Validados, con id estable y ancla.
+    pub comments: Vec<AiReviewComment>,
+    pub stats: AiReviewStats,
+    /// Rutas sensibles o ignoradas que no se enviaron al modelo.
+    pub excluded: Vec<String>,
+}
+
+/// Veredicto global: políticas/builds de Azure DevOps (autoritativos) + validaciones
+/// propias + hallazgos bloqueantes de la IA (plan §3.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewCheckVerdict {
+    pub status: AiReviewVerdict,
+    /// Políticas de Azure DevOps tal como llegan del proveedor.
+    pub azure: Vec<PolicyCheck>,
+    pub builds: Vec<AiReviewBuild>,
+    pub local: Vec<AiReviewLocalCheck>,
+    /// Nº de hallazgos `critical` + `major` de la IA.
+    pub ai_blocking: u32,
+}
+
+/// Veredicto de los checks y estado de una validación propia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewVerdict {
+    Pass,
+    Fail,
+    Pending,
+    Unknown,
+}
+
+/// Build de validación de la PR vinculado a una política (Azure DevOps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewBuild {
+    pub id: u64,
+    /// Nombre de la definición («CI», «Sonar»…).
+    pub name: String,
+    pub status: CheckStatus,
+    pub url: Option<String>,
+    /// Primera tarea fallida del timeline, si se trajo.
+    pub failed_task: Option<String>,
+}
+
+/// Validación determinista de Ariadna (tamaño, tests, ficheros sensibles…).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewLocalCheck {
+    /// Identificador estable («pr-too-large», «sensitive-file»…).
+    pub id: String,
+    pub name: String,
+    /// `fail` = hallazgo bloqueante (`critical`/`major`); `pending` = aviso.
+    pub status: AiReviewVerdict,
+    pub detail: Option<String>,
+}
+
+/// Síntesis de la revisión (la llamada pequeña final del pipeline).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewSynthesis {
+    /// Resumen en Markdown: se renderiza desde el AST, nunca con `{@html}`.
+    pub summary: String,
+    pub risk_level: AiReviewRisk,
+    pub intent_matches: AiReviewIntentMatch,
+    pub intent_notes: Option<String>,
+    pub walkthrough_groups: Vec<AiReviewWalkthroughGroup>,
+    pub missing_tests: Vec<AiReviewMissingTest>,
+    pub highlights: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewRisk {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewIntentMatch {
+    Yes,
+    Partial,
+    No,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewWalkthroughGroup {
+    pub title: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewMissingTest {
+    pub area: String,
+    pub why: String,
+}
+
+/// Walkthrough de un fichero del diff; los omitidos llevan el motivo en `walkthrough`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewFileWalkthrough {
+    pub path: String,
+    pub walkthrough: String,
+    pub change_kind: Option<AiReviewChangeKind>,
+    pub additions: Option<u32>,
+    pub deletions: Option<u32>,
+    /// `failed` = el bloque no validó; `truncated` = revisión parcial por tamaño.
+    pub status: AiReviewWalkthroughStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewChangeKind {
+    Feature,
+    Fix,
+    Refactor,
+    Test,
+    Docs,
+    Config,
+    Chore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewWalkthroughStatus {
+    Reviewed,
+    Failed,
+    Truncated,
+}
+
+/// Métricas de la revisión.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewStats {
+    pub files: u32,
+    /// Bloques enviados al modelo.
+    pub blocks: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub duration_ms: u64,
+    /// Algún fichero quedó truncado por tamaño.
+    pub truncated: bool,
 }
 
 /// Resultado de `test_credential`.
@@ -831,10 +1035,17 @@ mod ai_review_tests {
     #[test]
     fn los_comentarios_parciales_llevan_sus_campos_del_plan() {
         let comment = AiReviewComment {
+            id: "0123456789abcdef".to_owned(),
             path: "src/a.rs".to_owned(),
             side: AiReviewSide::New,
-            start_line: 10,
-            end_line: 12,
+            start_line: Some(10),
+            end_line: Some(12),
+            anchor: Some(ThreadAnchor {
+                path: "src/a.rs".to_owned(),
+                line: 12,
+                side: ariadna_hosting::DiffSide::New,
+            }),
+            on_context: false,
             category: AiReviewCategory::Bug,
             severity: AiReviewSeverity::Major,
             title: "Posible `unwrap()` sobre `None`".to_owned(),
@@ -851,10 +1062,14 @@ mod ai_review_tests {
         .expect("serializable");
         assert_eq!(v["kind"], "partialComments", "{v}");
         let c = &v["comments"][0];
+        assert_eq!(c["id"], "0123456789abcdef");
         assert_eq!(c["path"], "src/a.rs");
         assert_eq!(c["side"], "new");
         assert_eq!(c["startLine"], 10);
         assert_eq!(c["endLine"], 12);
+        assert_eq!(c["anchor"]["line"], 12);
+        assert_eq!(c["anchor"]["side"], "new");
+        assert_eq!(c["onContext"], false);
         assert_eq!(c["category"], "bug");
         assert_eq!(c["severity"], "major");
         assert_eq!(
@@ -862,6 +1077,30 @@ mod ai_review_tests {
             "let b = a.ok_or(Error::Missing)?;"
         );
         assert_eq!(c["confidence"], 0.75);
+
+        // Comentario de fichero (línea fuera del diff): sin ancla y sin líneas.
+        let general = AiReviewComment {
+            id: "fedcba9876543210".to_owned(),
+            path: "docs/ipc.md".to_owned(),
+            side: AiReviewSide::New,
+            start_line: None,
+            end_line: None,
+            anchor: None,
+            on_context: false,
+            category: AiReviewCategory::Docs,
+            severity: AiReviewSeverity::Minor,
+            title: "Falta documentar el evento".to_owned(),
+            body: "La tabla de eventos no lo menciona.".to_owned(),
+            suggestion: None,
+            confidence: 0.9,
+        };
+        let v = serde_json::to_value(event(AiReviewEventKind::PartialComments {
+            comments: vec![general],
+        }))
+        .expect("serializable");
+        let c = &v["comments"][0];
+        assert!(c["startLine"].is_null() && c["endLine"].is_null(), "{c}");
+        assert!(c["anchor"].is_null(), "{c}");
     }
 
     #[test]

@@ -333,61 +333,117 @@ Comportamiento de `ai_generate_commit_message` (el comando que genera asunto y d
 
 **Interfaz.** `ProposalSheet` es la hoja de propuesta reutilizable (modal con foco atrapado, `Esc` cierra): proveedor, perfil, cuenta (o «Cuenta no disponible»), asunto/título y descripción editables y cuatro acciones: **Copiar** (lo que se ve, incluido lo editado), **Usar** (escribe en los campos; nunca hace commit), **Regenerar** (otra propuesta sin cerrar la hoja; conserva el «antes» original) y **Descartar** (restaura el texto de antes de la IA). En `CommitBar` el aviso «Propuesto por …» gana el botón «Ver propuesta»; el flujo anterior (campos rellenos + «Deshacer») no cambia. Regenerar solo reescribe los campos si aún contenían la propuesta anterior; si el usuario los tocó, decide «Usar». En Ajustes → Inteligencia artificial: casilla «Sesión propia para este perfil», insignia por proveedor (sesión propia / normal / comparte sesión) con su aviso, la cuenta activa, el botón «Iniciar sesión» (muestra el comando con el entorno del perfil y «Abrir terminal») y «Actualizar cuentas».
 
-### Revisión de pull requests con IA (alpha.18, en curso)
+### Revisión de pull requests con IA (alpha.18)
 
-> **Estado: andamiaje.** Los tipos del evento `ai-review-progress`, la ranura de cancelación
-> propia (`SLOT_REVIEW` en `core/ai.rs`) y los códigos de error ya existen en Rust; los tres
-> comandos y su orquestación (`pr_review_ops.rs`, crate `ariadna-review`) **aún no están
-> implementados ni registrados**. Diseño y decisiones: `docs/plans/ai-pr-review-azure-devops.md`
-> (solo Azure DevOps; la IA **solo propone**, nada se publica sin una acción explícita).
+> Diseño y decisiones: `docs/plans/ai-pr-review-azure-devops.md` (solo Azure DevOps de
+> momento; la IA **solo propone**, nada se publica sin una acción explícita). Motor en el
+> crate `ariadna-review`, orquestación en `src-tauri/src/core/pr_review_ops.rs`.
 
 | Comando | Argumentos | Devuelve |
 |---|---|---|
-| `ai_review_pull_request` | `tabId, id: number, options?: { base?: string \| null }` | `ReviewReport { id, prId, sourceCommit, iterationId: number \| null, createdAt, backend, checks, synthesis, files, comments, stats, excluded }` — informe completo de la revisión (veredicto de checks, resumen, walkthrough por fichero y comentarios por línea ya validados y anclados al diff) |
+| `ai_review_pull_request` | `tabId, id: number, options?: { includeNits: boolean, minSeverity: "critical" \| "major" \| "minor" \| "nit", language: string \| null, customInstructions?: string \| null }` | `AiReviewReport` — informe completo de la revisión (veredicto de checks, síntesis, walkthrough por fichero y comentarios por línea ya validados y anclados al diff; ver forma abajo) |
 | `ai_review_cancel` | `tabId` | `boolean` — cancela la ranura «review» de esa pestaña (mata procesos CLI y aborta peticiones); no toca las generaciones de commit de la misma pestaña |
-| `ai_review_get` | `tabId, id: number` | `ReviewReport \| null` — último informe persistido de esa PR, sin volver a llamar a la IA |
+| `ai_review_get` | `tabId, id: number` | `AiReviewReport \| null` — último informe persistido de esa PR, sin volver a llamar a la IA; lleva `stale: true` cuando la PR avanzó a otro `sourceCommit` |
+| `ai_review_forget` | `tabId, prId?: number \| null` | `number` — informes guardados borrados (de esa PR o de todas las del remoto) |
 
-Comportamiento previsto:
+Forma de `AiReviewReport` (camelCase; `id` de comentario = hash estable de
+`(path, startLine, category, title)`, la clave de idempotencia al publicar):
 
-- La revisión corre en su **propia ranura de cancelación** (plan §3.9): no pisa ni es pisada
-  por el «Generar mensaje de commit» de la misma pestaña (`ai_cancel` solo toca la ranura de
-  generaciones). Cerrar la pestaña o salir de la app cancela todas las ranuras, y
-  `cancel_operation(tabId, operationId)` encuentra la operación en la ranura que sea.
-- Mismas garantías que el resto de la IA: exclusión de ficheros sensibles, redacción de
-  secretos, tope de contexto, consentimiento por perfil y proveedor con el texto propio de
-  `Purpose::PullRequestReview`. Al cancelar se conserva el informe parcial (marcado).
-- Además del evento de progreso, se mantienen `OperationStarted/Finished` en `session-event`
-  para la barra de operaciones.
+```ts
+{
+  id: string;                       // "pr-<prId>-<sourceCommit>"
+  prId: number;
+  sourceCommit: string;             // si la PR avanza, el informe queda obsoleto
+  iterationId: number | null;
+  createdAt: number;                // epoch ms
+  backend: string;                  // "cli:claude" | "cli:codex" | "cli:copilot"
+  partial: boolean;                 // cancelada o con bloques fallidos: incompleto
+  stale: boolean;                   // solo ai_review_get: sourceCommit antiguo
+  checks: {
+    status: "pass" | "fail" | "pending" | "unknown";
+    azure: PolicyCheck[];           // tal como llegan del proveedor
+    builds: { id: number; name: string; status: CheckStatus; url: string | null; failedTask: string | null }[];
+    local: { id: string; name: string; status: "pass" | "fail" | "pending" | "unknown"; detail: string | null }[];
+    aiBlocking: number;             // hallazgos critical + major de la IA
+  };
+  synthesis: {
+    summary: string;                // Markdown (render AST, nunca {&#64;html})
+    riskLevel: "low" | "medium" | "high";
+    intentMatches: "yes" | "partial" | "no" | "unknown";
+    intentNotes: string | null;
+    walkthroughGroups: { title: string; paths: string[] }[];
+    missingTests: { area: string; why: string }[];
+    highlights: string[];
+  };
+  files: { path: string; walkthrough: string; changeKind: string | null; additions: number | null; deletions: number | null; status: "reviewed" | "failed" | "truncated" }[];
+                                     // incluye los omitidos, con su motivo en `walkthrough`
+  comments: AiReviewComment[];
+  stats: { files: number; blocks: number; inputTokens: number; outputTokens: number; durationMs: number; truncated: boolean };
+  excluded: string[];               // sensibles + ignorados: no se enviaron al modelo
+}
+```
+
+`AiReviewComment` (el mismo del evento `partialComments`): `{ id, path, side: "new" |
+"old", startLine: number | null, endLine: number | null, anchor: { path, line, side } |
+null, onContext: boolean, category, severity, title, body, suggestion?: { replacement,
+language? } | null, confidence }`. `anchor`/`startLine`/`endLine` son `null` cuando la
+línea citada no estaba en el diff (comentario general del fichero); nunca se ancla mal.
+
+Comportamiento:
+
+- Flujo de `ai_review_pull_request`: `get_pull_request` → `diff` → (Azure DevOps) detalle
+  de los work items enlazados y políticas del detalle → pipeline de `ariadna-review`
+  (excluye sensibles/ignorados, trocea, valida, ancla y sintetiza) con el CLI configurado
+  (perfil, modelo y consentimiento de `AiService`) → informe, guardado en `pr-reviews/`
+  por (remoto, PR). Requiere un proveedor con `capabilities.ai_review` (solo Azure DevOps
+  hoy): si no, `POLICY`.
+- **Degradación honesta**: si el detalle de work items falla por permisos (401/403,
+  `AUTH`), la revisión sigue con los enlaces básicos del detalle. Si la PR supera el tope
+  global de tokens de entrada, error `AI_REVIEW_TOO_LARGE` (no se envía nada).
+- La revisión corre en su **propia ranura de cancelación** (plan §3.9): no pisa ni es
+  pisada por el «Generar mensaje de commit» de la misma pestaña (`ai_cancel` solo toca la
+  ranura de generaciones). Cerrar la pestaña o salir de la app cancela todas las ranuras,
+  y `cancel_operation(tabId, operationId)` encuentra la operación en la ranura que sea.
+- **Cancelación a mitad**: la promesa se resuelve con el informe parcial (`partial: true`,
+  lo revisado hasta entonces) y el evento `finished` llega con `ok: false` y el aviso
+  informativo `AI_REVIEW_PARTIAL`; el token mata el proceso CLI en vuelo (no quedan hijos
+  vivos). Un informe cancelado **no se persiste**: no pisa el último completo.
+- `minSeverity` filtra los hallazgos por debajo de esa severidad (recalculando los
+  contadores por fichero); `language` fija el idioma de los comentarios y `null` usa el de
+  la UI (ajuste Idioma; decisión 5 de §8.4).
+- Además del evento de progreso, se mantienen `OperationStarted/Finished` en
+  `session-event` (etiqueta «IA: revisión de PR») para la barra de operaciones.
 
 Errores propios (además de los del resto de la IA: `AI_DISABLED`, `AI_CONSENT_REQUIRED`,
 `AI_QUOTA`…):
 
 - `AI_REVIEW_TOO_LARGE`: la PR supera los topes de la revisión (ficheros o tokens de
   entrada); no se envía nada al proveedor.
-- `AI_REVIEW_PARTIAL`: **informativo, no aborta** — algún bloque no se pudo revisar (timeout,
-  salida ilegible) y el informe quedó incompleto; viaja en el evento `finished` y en el
-  informe, no como rechazo de la promesa.
-- `AI_REVIEW_STALE`: el informe corresponde a un `sourceCommit` anterior de la PR (hay
-  commits nuevos); la UI ofrece volver a revisar.
+- `AI_REVIEW_PARTIAL`: **informativo, no aborta** — la revisión quedó incompleta
+  (cancelada o con bloques fallidos); viaja en el evento `finished`, no como rechazo de la
+  promesa (que devuelve el informe parcial).
+- `AI_REVIEW_STALE` está representado por el campo `stale: true` de `ai_review_get` (la UI
+  también puede deducirlo comparando `sourceCommit` con el de la PR abierta); no se lanza
+  como error para no impedir leer el informe guardado.
+- Salida del modelo no validable → `AI_BAD_OUTPUT`; fallo del backend durante la revisión
+  → `COMMAND_FAILED`; cancelada antes de validar nada → `CANCELLED`.
 
-**Evento `ai-review-progress`** (unión discriminada por `kind`, camelCase; `ReviewReport` y
-`ReviewComment` completos en el plan §3.6):
+**Evento `ai-review-progress`** (unión discriminada por `kind`, camelCase; el informe
+completo llega como respuesta de `ai_review_pull_request`/`ai_review_get`):
 
 | `kind` | Campos | Cuándo |
 |---|---|---|
 | `phase` | `phase: "collect" \| "checks" \| "review" \| "synthesis" \| "done"` | Cambio de fase del pipeline |
-| `fileStarted` | `paths: string[], done: number, total: number` | Empieza el bloque de esos ficheros |
+| `fileStarted` | `paths: string[], done: number, total: number` | Empieza el bloque de esos ficheros (las rutas del bloque que va al modelo; hasta la primera respuesta `total` es 0) |
 | `fileDone` | `paths, done, total` | Bloque revisado (sus comentarios llegan en `partialComments`) |
 | `fileFailed` | `paths, done, total` | Bloque fallido; la revisión sigue con el resto |
 | `partialComments` | `comments: AiReviewComment[]` | Comentarios validados y anclados de un bloque |
-| `tokens` | `input: number, output: number` | Tokens consumidos hasta el momento |
-| `finished` | `ok: boolean, error?: ApiError` | Fin de la revisión (con `AI_REVIEW_PARTIAL` como aviso si quedó incompleta) |
+| `tokens` | `input: number, output: number` | Tokens consumidos hasta el momento (estimación local: en CLI no hay streaming) |
+| `finished` | `ok: boolean, error?: ApiError` | Fin de la revisión (con `AI_REVIEW_PARTIAL` como aviso si quedó incompleta); también en error |
 
-Todos los `kind` llevan además `tabId` y `reviewId`. `AiReviewComment { path, side: "new" |
-"old", startLine, endLine, category: "bug" | "logic" | "security" | "performance" | "tests" |
-"style" | "maintainability" | "docs", severity: "critical" | "major" | "minor" | "nit", title,
-body, suggestion?: { replacement, language? }, confidence }` es la proyección IPC del
-`ReviewComment` de `ariadna-review`. Los eventos nunca llevan el diff ni el prompt.
+Todos los `kind` llevan además `tabId` y `reviewId` (uno nuevo por cada
+`ai_review_pull_request`). `AiReviewComment` es la proyección IPC del `ReviewComment` de
+`ariadna-review` descrita arriba. Los eventos nunca llevan el diff ni el prompt.
 
 ## Ventana
 
@@ -425,7 +481,7 @@ El menú es **dato** (`core/menu.rs`, `app_menu(mac)`) y la capa Tauri lo constr
 | `notice` | `{ kind: string, message: string }`: aviso no intrusivo (toast de advertencia). Hoy solo `watcherFallback`: la vigilancia nativa no pudo arrancar o desbordó (p. ej. límite de inotify) y se sondea; sale **una sola vez** por ejecución |
 | `menu-action` | `{ id: string }`: elemento del menú nativo pulsado (solo macOS); `id` es un id del registro de atajos (ver «Menú nativo y atajos») |
 | `clone-progress` | `{ operationId, phase: string, percent: number \| null }` (`operationId` en un rango propio, no pertenece a ninguna pestaña) |
-| `ai-review-progress` | `AiReviewEvent` (progreso de la revisión de PR con IA, unión por `kind`; ver «Revisión de pull requests con IA», **alpha.18, en curso**) |
+| `ai-review-progress` | `AiReviewEvent` (progreso de la revisión de PR con IA, unión por `kind`; ver «Revisión de pull requests con IA», alpha.18) |
 
 ## Vigilancia de archivos
 

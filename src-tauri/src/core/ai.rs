@@ -56,9 +56,8 @@ const AI_OP_BASE: u64 = 1 << 40;
 /// toma el relevo de la anterior.
 const SLOT_GENERATE: &str = "generate";
 /// Ranura de cancelación propia de la revisión de PR con IA (plan §3.9): corre en paralelo
-/// con las generaciones de la misma pestaña sin pisarse ni cancelarse entre sí. La usará
-/// `ai_review_cancel` cuando exista `pr_review_ops.rs`.
-#[cfg_attr(not(test), allow(dead_code))]
+/// con las generaciones de la misma pestaña sin pisarse ni cancelarse entre sí. La usa
+/// `ai_review_cancel` (`pr_review_ops.rs`).
 pub(crate) const SLOT_REVIEW: &str = "review";
 /// Archivos que se nombran en el diálogo de consentimiento.
 const SHOWN_FILES: usize = 12;
@@ -419,7 +418,7 @@ impl AiService {
     }
 
     /// Copia de los ajustes con el perfil de la regla repo → perfil (si la hay) como activo.
-    fn snapshot_with(&self, rule: Option<&RuleMatch>) -> StoredAi {
+    pub(crate) fn snapshot_with(&self, rule: Option<&RuleMatch>) -> StoredAi {
         let mut st = self.snapshot();
         if let Some(r) = rule {
             st.active_profile = r.kind;
@@ -560,7 +559,7 @@ impl AiService {
     }
 
     /// Perfil de las llamadas: tope de contexto global y directorios aislados por proveedor.
-    fn call_profile(&self, st: &StoredAi) -> Profile {
+    pub(crate) fn call_profile(&self, st: &StoredAi) -> Profile {
         let mut p = st.call_profile();
         p.config_dirs.clear();
         for id in ProviderId::AUTO_ORDER {
@@ -571,7 +570,7 @@ impl AiService {
         p
     }
 
-    fn provider(&self, id: ProviderId, st: &StoredAi) -> CliProvider {
+    pub(crate) fn provider(&self, id: ProviderId, st: &StoredAi) -> CliProvider {
         let mut cfg = CliProviderConfig::new(id, &self.shared.sandbox);
         cfg.configured_binary = st.binary(id);
         cfg.search = self.search();
@@ -587,7 +586,7 @@ impl AiService {
     }
 
     /// Proveedor que se usaría ahora, sin preguntar nada (vista previa).
-    fn likely_provider(&self, st: &StoredAi) -> Option<ProviderId> {
+    pub(crate) fn likely_provider(&self, st: &StoredAi) -> Option<ProviderId> {
         let profile = st.profile();
         let candidates: Vec<ProviderId> = match st.settings.provider.provider() {
             Some(p) => vec![p],
@@ -602,7 +601,7 @@ impl AiService {
     }
 
     /// Decide con qué proveedor ir y si falta el consentimiento (RF-IA9).
-    fn plan(&self, st: &StoredAi) -> Result<Plan, ApiError> {
+    pub(crate) fn plan(&self, st: &StoredAi) -> Result<Plan, ApiError> {
         let profile = st.profile();
         match st.settings.provider.provider() {
             Some(p) => {
@@ -665,19 +664,18 @@ impl AiShared {
     }
 }
 
-enum Plan {
+pub(crate) enum Plan {
     Run,
     NeedConsent(ProviderId),
 }
 
 /// Para qué se pide el consentimiento (cambia el texto del diálogo nativo).
 #[derive(Clone, Copy)]
-enum Purpose {
+pub(crate) enum Purpose {
     Commit,
     PullRequest,
     /// Revisión de una pull request (Azure DevOps) con veredicto, resumen y comentarios por
-    /// línea (plan `ai-pr-review-azure-devops.md`). La construirá `pr_review_ops.rs`.
-    #[allow(dead_code)]
+    /// línea (plan `ai-pr-review-azure-devops.md`). La usa `pr_review_ops.rs`.
     PullRequestReview,
     Conflict,
     /// Informe de cambios de un commit concreto (menú del historial).
@@ -718,12 +716,12 @@ impl Purpose {
 }
 
 /// Lo que necesita el diálogo de consentimiento: qué archivos, cuánto contexto y para qué.
-struct Consent<'a> {
-    files: &'a [AiPreviewFile],
+pub(crate) struct Consent<'a> {
+    pub(crate) files: &'a [AiPreviewFile],
     /// Archivos que se quedan fuera (sensibles, binarios, demasiado grandes).
-    excluded: usize,
-    context_bytes: usize,
-    purpose: Purpose,
+    pub(crate) excluded: usize,
+    pub(crate) context_bytes: usize,
+    pub(crate) purpose: Purpose,
 }
 
 /// Carpeta (relativa a la raíz del repo) donde se guardan los informes de cambios.
@@ -1205,7 +1203,7 @@ fn human_size(bytes: usize) -> String {
 }
 
 impl AppCore {
-    fn ai(&self) -> &AiService {
+    pub(crate) fn ai(&self) -> &AiService {
         &self.inner.ai
     }
 
@@ -1360,7 +1358,7 @@ impl AppCore {
         self.ai().cancel_op(tab_id, op_id)
     }
 
-    fn ai_event(&self, tab_id: &str, kind: ApiSessionEventKind) {
+    pub(crate) fn ai_event(&self, tab_id: &str, kind: ApiSessionEventKind) {
         let Ok((session, _)) = self.live(tab_id) else {
             return;
         };
@@ -2474,9 +2472,10 @@ impl AppCore {
 
     /// Diálogo nativo de primer uso: qué se envía y a quién. Se guarda lo que decida.
     ///
-    /// Sirve para commit, pull request y conflicto: lo único que cambia es el texto (`purpose`)
-    /// y la lista de archivos/bytes de contexto, que siempre viene del mismo cálculo.
-    async fn ai_ask_consent(
+    /// Sirve para commit, pull request, conflicto y revisión de PR: lo único que cambia es
+    /// el texto (`purpose`) y la lista de archivos/bytes de contexto, que siempre viene del
+    /// mismo cálculo.
+    pub(crate) async fn ai_ask_consent(
         &self,
         provider: ProviderId,
         kind: ProfileKind,
