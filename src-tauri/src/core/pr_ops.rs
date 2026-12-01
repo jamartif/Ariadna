@@ -13,11 +13,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ariadna_git::{parse_diff, validate_ref, FileDiff, Remote};
 use ariadna_hosting::{
-    provider_for, Capabilities, CompleteOptions, FilePatch, FileStatus, GitCredentialFill,
-    HostingError, HostingResult, ListQuery, MergeStrategy, NewPullRequest, NewThread, PrFileChange,
-    PrFilter, PrState, Provider, ProviderSettings, PullRequestDetail, PullRequestPage,
-    PullRequestProvider, PullRequestSummary, RemoteInfo, ReviewThread, ThreadAnchor, Vote,
+    provider_for, AzureDevOps, Capabilities, CompleteOptions, CredentialSource, FilePatch,
+    FileStatus, GitCredentialFill, HostingError, HostingResult, ListQuery, MergeStrategy,
+    NewPullRequest, NewThread, PrFileChange, PrFilter, PrState, Provider, ProviderSettings,
+    PullRequestDetail, PullRequestPage, PullRequestProvider, PullRequestSummary, RemoteInfo,
+    ReviewThread, ThreadAnchor, Vote, WorkItemRef,
 };
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use super::app::AppCore;
@@ -35,6 +37,26 @@ impl From<HostingError> for ApiError {
 
 // --- fábrica de proveedores (sustituible en pruebas) -----------------------------------------
 
+/// Piezas del proveedor que la revisión de PR con IA necesita y no están en el trait
+/// `PullRequestProvider` (plan `ai-pr-review-azure-devops.md` §3.4): hoy solo Azure DevOps
+/// las tiene. Las pruebas ponen un doble.
+#[async_trait]
+pub trait PrReviewExtras: Send + Sync {
+    /// Detalle de los work items enlazados a la PR (título, tipo, estado, descripción,
+    /// criterios de aceptación) para el contexto de la revisión.
+    async fn work_item_details(&self, ids: &[u64]) -> HostingResult<Vec<WorkItemRef>>;
+}
+
+/// Adaptador: expone el [`AzureDevOps`] real como [`PrReviewExtras`].
+struct AzureExtras(AzureDevOps);
+
+#[async_trait]
+impl PrReviewExtras for AzureExtras {
+    async fn work_item_details(&self, ids: &[u64]) -> HostingResult<Vec<WorkItemRef>> {
+        self.0.work_item_details(ids).await
+    }
+}
+
 /// Crea el cliente de PR de un remoto. En producción: credenciales por `git credential fill`
 /// con el `git` configurado. Las pruebas ponen un doble.
 pub trait PrProviderFactory: Send + Sync {
@@ -50,6 +72,22 @@ pub trait PrProviderFactory: Send + Sync {
         info: &RemoteInfo,
         git: &Path,
     ) -> HostingResult<Arc<dyn PullRequestProvider>>;
+
+    /// Extras de revisión con IA del remoto: `None` si el proveedor no los aporta (GitHub
+    /// queda para la fase F4 del plan). La revisión solo llega aquí cuando
+    /// `capabilities().ai_review` ya es `true`.
+    fn review_extras(
+        &self,
+        info: &RemoteInfo,
+        git: &Path,
+    ) -> HostingResult<Option<Arc<dyn PrReviewExtras>>> {
+        if info.provider != Provider::AzureDevOps {
+            return Ok(None);
+        }
+        let creds: Arc<dyn CredentialSource> = Arc::new(GitCredentialFill::new(git));
+        let azure = AzureDevOps::new(info, creds, ProviderSettings::default())?;
+        Ok(Some(Arc::new(AzureExtras(azure))))
+    }
 }
 
 struct DefaultFactory;
@@ -77,7 +115,7 @@ impl PrService {
         }
     }
 
-    fn factory(&self) -> Arc<dyn PrProviderFactory> {
+    pub(crate) fn factory(&self) -> Arc<dyn PrProviderFactory> {
         self.factory
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -175,7 +213,7 @@ fn repo_label(info: &RemoteInfo) -> String {
 
 /// `origin` si admite PR; si no, el primer remoto que las admita; si ninguno, `origin` o el
 /// primero (para explicar por qué no hay soporte).
-fn pick_remote(remotes: &[Remote]) -> Option<&Remote> {
+pub(crate) fn pick_remote(remotes: &[Remote]) -> Option<&Remote> {
     let supports = |r: &&Remote| {
         RemoteInfo::parse(&r.fetch_url)
             .provider
@@ -363,7 +401,10 @@ impl AppCore {
             .unwrap_or_else(PoisonError::into_inner) = factory;
     }
 
-    async fn pr_remote(&self, tab_id: &str) -> ApiResult<(Option<Remote>, String, String)> {
+    pub(crate) async fn pr_remote(
+        &self,
+        tab_id: &str,
+    ) -> ApiResult<(Option<Remote>, String, String)> {
         let (s, meta) = self.live(tab_id)?;
         let snap = Self::fresh_snapshot(&s).await;
         Ok((

@@ -171,3 +171,95 @@ Sin una cuenta no se puede probar el comportamiento, pero sí comprobar que **la
 
 **Sigue NO VERIFICADO** (necesita cuenta real): forma exacta de los errores (`401` frente a `203`, mensaje de política incumplida), finalización asíncrona de una PR y su `retry-after`, respuesta real del diff archivo a archivo con repos grandes, PR entre forks y políticas de rama de la organización.
 
+## Spike de Azure DevOps para la revisión con IA (F0)
+
+> **Estado: SIN VERIFICAR.** Puntos de la fase F0 del plan
+> (`docs/plans/ai-pr-review-azure-devops.md`, §4 y §6-F0) que alimentarán la revisión de PRs con
+> IA. No hay PAT real en este PC: las rutas y parámetros salen del plan y de la documentación
+> REST 7.1 de Microsoft; cada `curl` se ejecutará con un PAT de prueba en un proyecto desechable
+> y aquí se anotará el resultado. Ninguna respuesta de servidor está descrita porque ninguna se ha
+> recibido. La parte LLM del spike F0 está en `docs/ia-api.md`.
+
+Autenticación de los `curl`: `-u ":$AZDO_PAT"` (Basic con usuario vacío, como el cliente;
+`export AZDO_PAT=…` para no copiarlo al historial del shell). La opción `-g` desactiva la
+expansión de llaves de `curl` para que `{org}`, `{proyecto}`, `{repo}`, `{prId}`, `{buildId}` y
+`{n}` se queden como marcadores. Todas las llamadas usan `api-version=7.1`, como el plan (§4).
+
+### Scopes del PAT
+
+| Uso | Scopes mínimos |
+|---|---|
+| Solo revisar (lectura: builds, estados, work items, hilos) | **Code (Read)**, **Build (Read)**, **Work Items (Read)** |
+| Publicar comentarios de la revisión | + **Code (Read & write)** |
+
+Si falta un scope, la operación se degrada (§4 del plan): sin Build (Read) → `builds: unknown`
+con el motivo; sin Work Items (Read) → se revisa sin work items; nunca se aborta la revisión.
+
+### Checklist F0 (todo SIN VERIFICAR)
+
+- [ ] **Builds de la PR.** ¿`branchName=refs/pull/{prId}/merge` lista los builds de validación?
+      Anotar la forma de `value[]` (`definition.id`/`definition.name`, `status`, `result`,
+      enlace web) y si el último por `definition.id` basta para el veredicto:
+
+  ```bash
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/build/builds?branchName=refs/pull/{prId}/merge&reasonFilter=pullRequest&queryOrder=queueTimeDescending&$top=20&api-version=7.1'
+  ```
+
+- [ ] **Build concreto y primera tarea fallida** (timeline). Anotar `status`/`result` del build y
+      qué tarea aparece con `result=failed`:
+
+  ```bash
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/build/builds/{buildId}?api-version=7.1'
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/build/builds/{buildId}/timeline?api-version=7.1'
+  ```
+
+- [ ] **Estados de la PR** (`statuses`). Anotar la forma de los estados externos (p. ej.
+      SonarCloud): `state`, `description`, `context.{name,genre}`:
+
+  ```bash
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/git/repositories/{repo}/pullrequests/{prId}/statuses?api-version=7.1'
+  ```
+
+- [ ] **Work items vinculados con detalle** (`wit/workitems`). Anotar si `System.Description`
+      llega en HTML (el plan la convierte a texto plano en Rust) y si
+      `Microsoft.VSTS.Common.AcceptanceCriteria` viene siempre:
+
+  ```bash
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/_apis/wit/workitems?ids={id1},{id2}&fields=System.Title,System.WorkItemType,System.State,System.Description,Microsoft.VSTS.Common.AcceptanceCriteria,Microsoft.VSTS.TCM.ReproSteps&api-version=7.1'
+  ```
+
+- [ ] **`pullRequestThreadContext` al crear un hilo.** Primero leer iteraciones y cambios para
+      obtener el `changeTrackingId` real del fichero; luego crear el hilo. Anotar si queda anclado
+      a la línea correcta y si sigue anclado tras un push nuevo (iteración posterior):
+
+  ```bash
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/git/repositories/{repo}/pullrequests/{prId}/iterations?api-version=7.1'
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/git/repositories/{repo}/pullrequests/{prId}/iterations/{n}/changes?$top=100&api-version=7.1'
+  curl -sS -g -u ":$AZDO_PAT" -H "Content-Type: application/json" \
+    -X POST 'https://dev.azure.com/{org}/{proyecto}/_apis/git/repositories/{repo}/pullrequests/{prId}/threads?api-version=7.1' \
+    -d '{
+      "comments": [{"parentCommentId": 0, "content": "hilo de prueba del spike F0", "commentType": "text"}],
+      "status": "active",
+      "threadContext": {"filePath": "README.md", "rightFileStart": {"line": 1, "offset": 1}, "rightFileEnd": {"line": 1, "offset": 1}},
+      "pullRequestThreadContext": {"iterationContext": {"firstComparingIteration": 1, "secondComparingIteration": 1}, "changeTrackingId": 1},
+      "properties": {"Ariadna.AiReview.CommentId": {"$type": "System.String", "$value": "spike-f0"}}
+    }'
+  ```
+
+  El `changeTrackingId: 1` del cuerpo es un marcador: usar el de la entrada del fichero en
+  `changes`, no un valor inventado. El POST requiere **Code (Read & write)**.
+
+- [ ] **`properties` en hilos (lectura).** Tras el POST anterior, comprobar si las `properties`
+      vuelven en `GET threads` (las necesita la idempotencia del plan, §5.4):
+
+  ```bash
+  curl -sS -g -u ":$AZDO_PAT" 'https://dev.azure.com/{org}/{proyecto}/_apis/git/repositories/{repo}/pullrequests/{prId}/threads?api-version=7.1'
+  ```
+
+- [ ] **Peculiaridades del §4 del plan:** tamaño máximo de `content` de un comentario (se asume
+      150 000 caracteres, NO VERIFICADO); si `threadContext` sin `pullRequestThreadContext` ancla
+      bien en iteraciones posteriores.
+
+**Pendiente de Javier:** PAT real de Azure DevOps con los scopes de la tabla y un proyecto de
+prueba; con ellos, ejecutar cada `curl` y rellenar el veredicto de cada casilla (OK/FALLO + fecha).
+

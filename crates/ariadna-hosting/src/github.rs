@@ -277,6 +277,8 @@ fn check_of_run(c: &GhCheckRun) -> PolicyCheck {
         status,
         blocking: None,
         url: c.html_url.clone(),
+        kind: None,
+        build_id: None,
     }
 }
 
@@ -290,6 +292,8 @@ fn check_of_status(s: &GhStatus) -> PolicyCheck {
         },
         blocking: None,
         url: s.target_url.clone(),
+        kind: None,
+        build_id: None,
     }
 }
 
@@ -862,6 +866,9 @@ impl PullRequestProvider for GitHub {
             resolve_threads: true,
             work_items: false,
             draft: true,
+            // El contexto de la revisión con IA solo está montado para Azure DevOps (F1-F4 del
+            // plan `ai-pr-review-azure-devops`).
+            ai_review: false,
         }
     }
 

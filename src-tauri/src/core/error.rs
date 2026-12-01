@@ -22,7 +22,7 @@ pub struct ApiError {
 pub type ApiResult<T> = Result<T, ApiError>;
 
 /// Todos los códigos del contrato (para tests y documentación).
-pub const ALL_CODES: [&str; 54] = [
+pub const ALL_CODES: [&str; 57] = [
     "MERGE_CONFLICTS",
     "CONFLICTS_PENDING",
     "CONFLICT_MARKERS_REMAIN",
@@ -71,6 +71,9 @@ pub const ALL_CODES: [&str; 54] = [
     "AI_CONFLICT_NOT_TEXT",
     "AI_CONFLICT_INVALID_PROPOSAL",
     "AI_CONFLICT_TOO_BIG",
+    "AI_REVIEW_TOO_LARGE",
+    "AI_REVIEW_PARTIAL",
+    "AI_REVIEW_STALE",
     "POLICY",
     "RATE_LIMITED",
     "NOT_FOUND",
@@ -80,7 +83,7 @@ pub const ALL_CODES: [&str; 54] = [
 ];
 
 /// Códigos `AI_*` del contrato (los produce [`From<AiError>`] y el servicio de IA).
-pub const AI_CODES: [&str; 13] = [
+pub const AI_CODES: [&str; 16] = [
     "AI_DISABLED",
     "AI_NOT_INSTALLED",
     "AI_NOT_LOGGED_IN",
@@ -94,6 +97,10 @@ pub const AI_CODES: [&str; 13] = [
     "AI_CONFLICT_NOT_TEXT",
     "AI_CONFLICT_INVALID_PROPOSAL",
     "AI_CONFLICT_TOO_BIG",
+    // Revisión de PR con IA (alpha.18): los produce el núcleo, no `AiError` de `ariadna-ai`.
+    "AI_REVIEW_TOO_LARGE",
+    "AI_REVIEW_PARTIAL",
+    "AI_REVIEW_STALE",
 ];
 
 impl ApiError {
@@ -127,6 +134,37 @@ impl ApiError {
     pub fn io(message: impl Into<String>) -> Self {
         let m = message.into();
         Self::new("IO", format!("Error de entrada/salida: {m}"), Some(m))
+    }
+
+    /// `AI_REVIEW_TOO_LARGE`: la pull request supera los topes de la revisión (ficheros o
+    /// tokens de entrada) y no se envía nada al proveedor.
+    pub fn ai_review_too_large(detail: Option<String>) -> Self {
+        Self::new(
+            "AI_REVIEW_TOO_LARGE",
+            "La pull request es demasiado grande para revisarla con la IA: supera el tope de ficheros o de contexto. Reduce el alcance de la revisión.",
+            detail,
+        )
+    }
+
+    /// `AI_REVIEW_PARTIAL`: **informativo, no aborta**. Algún bloque no se pudo revisar
+    /// (timeout, salida ilegible) y el informe quedó incompleto; viaja en el evento
+    /// `finished` y en el informe, no como rechazo de la promesa.
+    pub fn ai_review_partial(detail: Option<String>) -> Self {
+        Self::new(
+            "AI_REVIEW_PARTIAL",
+            "La revisión quedó incompleta: algún bloque de ficheros no se pudo revisar. El informe señala cuáles faltan.",
+            detail,
+        )
+    }
+
+    /// `AI_REVIEW_STALE`: el informe corresponde a una versión anterior de la pull request
+    /// (hay commits nuevos desde el `sourceCommit` revisado).
+    pub fn ai_review_stale(detail: Option<String>) -> Self {
+        Self::new(
+            "AI_REVIEW_STALE",
+            "La revisión es de una versión anterior de la pull request: hay commits nuevos y conviene volver a revisarla.",
+            detail,
+        )
     }
 }
 

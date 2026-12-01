@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AriadnaReviewSynthesis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "summary", "riskLevel", "intentMatches", "intentNotes", "walkthroughGroups", "missingTests", "highlights"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "summary": { "type": "string", "maxLength": 1500 },
+    "riskLevel": { "enum": ["low", "medium", "high"] },
+    "intentMatches": { "enum": ["yes", "partial", "no", "unknown"] },
+    "intentNotes": { "type": "string" },
+    "walkthroughGroups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "paths"],
+        "properties": {
+          "title": { "type": "string" },
+          "paths": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "missingTests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["area", "why"],
+        "properties": {
+          "area": { "type": "string" },
+          "why": { "type": "string" }
+        }
+      }
+    },
+    "highlights": { "type": "array", "items": { "type": "string" } }
+  }
+}

@@ -1,6 +1,7 @@
 //! IA en el núcleo (spec §5, `docs/ipc.md` «Comandos de IA»): ajustes persistidos,
 //! contexto a partir del diff PREPARADO, consentimiento por perfil y proveedor, selección
-//! de proveedor y una sola generación por pestaña, cancelable de verdad.
+//! de proveedor y una generación por pestaña y **ranura** de cancelación (la revisión de PR
+//! tiene la suya), cancelable de verdad.
 //!
 //! La IA solo propone: nada de este módulo escribe en el repo. **Nunca se registra el prompt
 //! ni el diff**: los errores y los eventos solo llevan códigos, tamaños y nombres.
@@ -50,6 +51,14 @@ pub const AI_SETTINGS_VERSION: u32 = 1;
 pub const RECENT_SUBJECTS: usize = 20;
 /// Los ids de operación de la IA van muy por encima de los de la sesión para no chocar.
 const AI_OP_BASE: u64 = 1 << 40;
+/// Ranura de cancelación de las generaciones «de pestaña» (mensaje de commit, descripción
+/// de PR, conflicto, informe de cambios): en una misma pestaña solo corre una y la nueva
+/// toma el relevo de la anterior.
+const SLOT_GENERATE: &str = "generate";
+/// Ranura de cancelación propia de la revisión de PR con IA (plan §3.9): corre en paralelo
+/// con las generaciones de la misma pestaña sin pisarse ni cancelarse entre sí. La usa
+/// `ai_review_cancel` (`pr_review_ops.rs`).
+pub(crate) const SLOT_REVIEW: &str = "review";
 /// Archivos que se nombran en el diálogo de consentimiento.
 const SHOWN_FILES: usize = 12;
 
@@ -221,6 +230,8 @@ struct Running {
 pub(crate) struct Run {
     svc: Arc<AiShared>,
     tab_id: String,
+    /// Ranura de cancelación (`SLOT_GENERATE` o `SLOT_REVIEW`).
+    slot: String,
     gen: u64,
     pub op_id: u64,
     pub token: CancellationToken,
@@ -228,7 +239,7 @@ pub(crate) struct Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.svc.finish(&self.tab_id, self.gen);
+        self.svc.finish(&self.tab_id, &self.slot, self.gen);
     }
 }
 
@@ -242,7 +253,9 @@ pub(crate) struct AiShared {
     launcher: Mutex<Arc<dyn TerminalLauncher>>,
     search: Mutex<SearchEnv>,
     timeout: Mutex<Duration>,
-    running: Mutex<HashMap<String, Running>>,
+    /// Generaciones en curso con clave `(pestaña, ranura)`: cada ranura admite una por
+    /// pestaña y la revisión de PR no compite con el «Generar mensaje de commit».
+    running: Mutex<HashMap<(String, String), Running>>,
     next_run: AtomicU64,
     consent_lock: tokio::sync::Mutex<()>,
 }
@@ -324,7 +337,9 @@ impl AiService {
 
     #[cfg(test)]
     pub fn is_running(&self, tab_id: &str) -> bool {
-        lock(&self.shared.running).contains_key(tab_id)
+        lock(&self.shared.running)
+            .keys()
+            .any(|(tab, _slot)| tab == tab_id)
     }
 
     /// Aplica un cambio y lo guarda; si no se puede guardar, no cambia nada.
@@ -403,7 +418,7 @@ impl AiService {
     }
 
     /// Copia de los ajustes con el perfil de la regla repo → perfil (si la hay) como activo.
-    fn snapshot_with(&self, rule: Option<&RuleMatch>) -> StoredAi {
+    pub(crate) fn snapshot_with(&self, rule: Option<&RuleMatch>) -> StoredAi {
         let mut st = self.snapshot();
         if let Some(r) = rule {
             st.active_profile = r.kind;
@@ -426,14 +441,23 @@ impl AiService {
         *guard = next;
     }
 
-    /// Registra una generación de la pestaña. Si ya había una, se cancela: solo corre una
-    /// por pestaña y la nueva toma el relevo (la anterior termina con `CANCELLED`).
+    /// Registra una generación de la pestaña en la ranura por defecto. Si ya había una, se
+    /// cancela: solo corre una por pestaña y ranura, y la nueva toma el relevo (la anterior
+    /// termina con `CANCELLED`).
     pub fn begin(&self, tab_id: &str) -> Run {
+        self.begin_keyed(tab_id, SLOT_GENERATE)
+    }
+
+    /// Como [`begin`](Self::begin), pero en una ranura de cancelación propia. La revisión de
+    /// PR usa `SLOT_REVIEW`: cancelarla no toca la generación de commit de la misma pestaña,
+    /// ni al revés.
+    pub fn begin_keyed(&self, tab_id: &str, slot: &str) -> Run {
         let gen = self.shared.next_run.fetch_add(1, Ordering::Relaxed);
         let token = CancellationToken::new();
+        let key = (tab_id.to_owned(), slot.to_owned());
         let mut running = lock(&self.shared.running);
         if let Some(old) = running.insert(
-            tab_id.to_owned(),
+            key,
             Running {
                 gen,
                 op_id: AI_OP_BASE + gen,
@@ -445,15 +469,17 @@ impl AiService {
         Run {
             svc: Arc::clone(&self.shared),
             tab_id: tab_id.to_owned(),
+            slot: slot.to_owned(),
             gen,
             op_id: AI_OP_BASE + gen,
             token,
         }
     }
 
-    /// Cancela la generación de la pestaña. `true` si había una.
-    pub fn cancel_tab(&self, tab_id: &str) -> bool {
-        match lock(&self.shared.running).get(tab_id) {
+    /// Cancela la generación de una ranura concreta. `true` si había una.
+    pub fn cancel_keyed(&self, tab_id: &str, slot: &str) -> bool {
+        let key = (tab_id.to_owned(), slot.to_owned());
+        match lock(&self.shared.running).get(&key) {
             Some(r) => {
                 r.token.cancel();
                 true
@@ -462,15 +488,31 @@ impl AiService {
         }
     }
 
-    /// Cancela por id de operación (el de `session-event`). `true` si era de la IA.
-    pub fn cancel_op(&self, tab_id: &str, op_id: u64) -> bool {
-        match lock(&self.shared.running).get(tab_id) {
-            Some(r) if r.op_id == op_id => {
+    /// Cancela **todas** las generaciones de la pestaña, de cualquier ranura (cierre de la
+    /// pestaña). `true` si había alguna.
+    pub fn cancel_tab(&self, tab_id: &str) -> bool {
+        let running = lock(&self.shared.running);
+        let mut had = false;
+        for ((tab, _slot), r) in running.iter() {
+            if tab == tab_id {
                 r.token.cancel();
-                true
+                had = true;
             }
-            _ => false,
         }
+        had
+    }
+
+    /// Cancela por id de operación (el de `session-event`), en cualquier ranura de la
+    /// pestaña. `true` si era de la IA.
+    pub fn cancel_op(&self, tab_id: &str, op_id: u64) -> bool {
+        let running = lock(&self.shared.running);
+        for ((tab, _slot), r) in running.iter() {
+            if tab == tab_id && r.op_id == op_id {
+                r.token.cancel();
+                return true;
+            }
+        }
+        false
     }
 
     /// Cancela todas (salir de la aplicación).
@@ -517,7 +559,7 @@ impl AiService {
     }
 
     /// Perfil de las llamadas: tope de contexto global y directorios aislados por proveedor.
-    fn call_profile(&self, st: &StoredAi) -> Profile {
+    pub(crate) fn call_profile(&self, st: &StoredAi) -> Profile {
         let mut p = st.call_profile();
         p.config_dirs.clear();
         for id in ProviderId::AUTO_ORDER {
@@ -528,7 +570,7 @@ impl AiService {
         p
     }
 
-    fn provider(&self, id: ProviderId, st: &StoredAi) -> CliProvider {
+    pub(crate) fn provider(&self, id: ProviderId, st: &StoredAi) -> CliProvider {
         let mut cfg = CliProviderConfig::new(id, &self.shared.sandbox);
         cfg.configured_binary = st.binary(id);
         cfg.search = self.search();
@@ -544,7 +586,7 @@ impl AiService {
     }
 
     /// Proveedor que se usaría ahora, sin preguntar nada (vista previa).
-    fn likely_provider(&self, st: &StoredAi) -> Option<ProviderId> {
+    pub(crate) fn likely_provider(&self, st: &StoredAi) -> Option<ProviderId> {
         let profile = st.profile();
         let candidates: Vec<ProviderId> = match st.settings.provider.provider() {
             Some(p) => vec![p],
@@ -559,7 +601,7 @@ impl AiService {
     }
 
     /// Decide con qué proveedor ir y si falta el consentimiento (RF-IA9).
-    fn plan(&self, st: &StoredAi) -> Result<Plan, ApiError> {
+    pub(crate) fn plan(&self, st: &StoredAi) -> Result<Plan, ApiError> {
         let profile = st.profile();
         match st.settings.provider.provider() {
             Some(p) => {
@@ -613,24 +655,28 @@ impl AiService {
 }
 
 impl AiShared {
-    fn finish(&self, tab_id: &str, gen: u64) {
+    fn finish(&self, tab_id: &str, slot: &str, gen: u64) {
         let mut running = lock(&self.running);
-        if running.get(tab_id).is_some_and(|r| r.gen == gen) {
-            running.remove(tab_id);
+        let key = &(tab_id.to_owned(), slot.to_owned());
+        if running.get(key).is_some_and(|r| r.gen == gen) {
+            running.remove(key);
         }
     }
 }
 
-enum Plan {
+pub(crate) enum Plan {
     Run,
     NeedConsent(ProviderId),
 }
 
 /// Para qué se pide el consentimiento (cambia el texto del diálogo nativo).
 #[derive(Clone, Copy)]
-enum Purpose {
+pub(crate) enum Purpose {
     Commit,
     PullRequest,
+    /// Revisión de una pull request (Azure DevOps) con veredicto, resumen y comentarios por
+    /// línea (plan `ai-pr-review-azure-devops.md`). La usa `pr_review_ops.rs`.
+    PullRequestReview,
     Conflict,
     /// Informe de cambios de un commit concreto (menú del historial).
     ChangeReport,
@@ -650,6 +696,11 @@ impl Purpose {
                 "proponer el título y la descripción de una pull request",
                 "La IA solo propone: nunca hace commit, no crea la pull request ni toca el repositorio.",
             ),
+            Self::PullRequestReview => (
+                "la descripción, los commits y las diferencias por archivo de una pull request",
+                "proponer una revisión con veredicto, resumen y comentarios por línea",
+                "La IA solo propone: no publica nada en la pull request ni toca el repositorio.",
+            ),
             Self::Conflict => (
                 "las tres versiones (base, nuestra y suya) del archivo en conflicto",
                 "proponer el archivo completo ya resuelto",
@@ -665,12 +716,12 @@ impl Purpose {
 }
 
 /// Lo que necesita el diálogo de consentimiento: qué archivos, cuánto contexto y para qué.
-struct Consent<'a> {
-    files: &'a [AiPreviewFile],
+pub(crate) struct Consent<'a> {
+    pub(crate) files: &'a [AiPreviewFile],
     /// Archivos que se quedan fuera (sensibles, binarios, demasiado grandes).
-    excluded: usize,
-    context_bytes: usize,
-    purpose: Purpose,
+    pub(crate) excluded: usize,
+    pub(crate) context_bytes: usize,
+    pub(crate) purpose: Purpose,
 }
 
 /// Carpeta (relativa a la raíz del repo) donde se guardan los informes de cambios.
@@ -1152,7 +1203,7 @@ fn human_size(bytes: usize) -> String {
 }
 
 impl AppCore {
-    fn ai(&self) -> &AiService {
+    pub(crate) fn ai(&self) -> &AiService {
         &self.inner.ai
     }
 
@@ -1287,9 +1338,11 @@ impl AppCore {
     }
 
     /// `ai_cancel`: cancela de verdad (mata el proceso hijo). `true` si había una en curso.
+    /// Solo toca la ranura de generaciones (mensaje de commit, PR, conflicto, informe): la
+    /// revisión de PR tiene su propia ranura y su propio `ai_review_cancel`.
     pub fn ai_cancel(&self, tab_id: &str) -> ApiResult<bool> {
         self.live(tab_id)?;
-        Ok(self.ai().cancel_tab(tab_id))
+        Ok(self.ai().cancel_keyed(tab_id, SLOT_GENERATE))
     }
 
     /// Cierre de pestaña o de la aplicación.
@@ -1305,7 +1358,7 @@ impl AppCore {
         self.ai().cancel_op(tab_id, op_id)
     }
 
-    fn ai_event(&self, tab_id: &str, kind: ApiSessionEventKind) {
+    pub(crate) fn ai_event(&self, tab_id: &str, kind: ApiSessionEventKind) {
         let Ok((session, _)) = self.live(tab_id) else {
             return;
         };
@@ -2419,9 +2472,10 @@ impl AppCore {
 
     /// Diálogo nativo de primer uso: qué se envía y a quién. Se guarda lo que decida.
     ///
-    /// Sirve para commit, pull request y conflicto: lo único que cambia es el texto (`purpose`)
-    /// y la lista de archivos/bytes de contexto, que siempre viene del mismo cálculo.
-    async fn ai_ask_consent(
+    /// Sirve para commit, pull request, conflicto y revisión de PR: lo único que cambia es
+    /// el texto (`purpose`) y la lista de archivos/bytes de contexto, que siempre viene del
+    /// mismo cálculo.
+    pub(crate) async fn ai_ask_consent(
         &self,
         provider: ProviderId,
         kind: ProfileKind,
@@ -2477,5 +2531,93 @@ impl AppCore {
         }
         svc.grant_consent(kind, provider);
         Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ ranuras de cancelación
+#[cfg(test)]
+mod slots {
+    use super::*;
+
+    /// Un `AiService` aislado en una carpeta temporal: las ranuras no necesitan repo ni CLI.
+    fn service() -> (tempfile::TempDir, AiService) {
+        let dir = tempfile::tempdir().expect("carpeta temporal");
+        let svc = AiService::new(dir.path());
+        (dir, svc)
+    }
+
+    /// Dos tokens distintos por pestaña: cancelar la revisión no toca la generación de
+    /// commit de esa misma pestaña, ni al revés (plan §3.9).
+    #[test]
+    fn la_revision_tiene_ranura_propia_y_no_pisa_al_commit() {
+        let (_dir, svc) = service();
+        let commit = svc.begin("tab-1");
+        let review = svc.begin_keyed("tab-1", SLOT_REVIEW);
+        assert_ne!(commit.op_id, review.op_id, "ids de operación distintos");
+
+        assert!(svc.cancel_keyed("tab-1", SLOT_REVIEW), "había revisión");
+        assert!(review.token.is_cancelled());
+        assert!(!commit.token.is_cancelled(), "el commit sigue vivo");
+
+        assert!(svc.cancel_keyed("tab-1", SLOT_GENERATE), "había commit");
+        assert!(commit.token.is_cancelled());
+    }
+
+    /// Dentro de una misma ranura, una nueva generación toma el relevo de la anterior.
+    #[test]
+    fn una_nueva_revision_cancela_la_anterior_de_su_ranura() {
+        let (_dir, svc) = service();
+        let first = svc.begin_keyed("tab-1", SLOT_REVIEW);
+        let commit = svc.begin("tab-1");
+        let second = svc.begin_keyed("tab-1", SLOT_REVIEW);
+        assert!(first.token.is_cancelled(), "la anterior termina CANCELLED");
+        assert!(!second.token.is_cancelled());
+        assert!(!commit.token.is_cancelled(), "la otra ranura no se toca");
+    }
+
+    /// Cerrar la pestaña (o salir de la app) cancela todas las ranuras.
+    #[test]
+    fn cerrar_la_pestana_cancela_todas_las_ranuras() {
+        let (_dir, svc) = service();
+        let commit = svc.begin("tab-1");
+        let review = svc.begin_keyed("tab-1", SLOT_REVIEW);
+        let otra = svc.begin("tab-2");
+        assert!(svc.cancel_tab("tab-1"));
+        assert!(commit.token.is_cancelled() && review.token.is_cancelled());
+        assert!(!otra.token.is_cancelled(), "otra pestaña no se toca");
+    }
+
+    /// `cancel_operation` encuentra la operación aunque esté en la ranura de revisión.
+    #[test]
+    fn cancel_op_encuentra_la_operacion_en_cualquier_ranura() {
+        let (_dir, svc) = service();
+        let commit = svc.begin("tab-1");
+        let review = svc.begin_keyed("tab-1", SLOT_REVIEW);
+        let review_op = review.op_id;
+        assert!(svc.cancel_op("tab-1", review_op));
+        assert!(review.token.is_cancelled());
+        assert!(!commit.token.is_cancelled(), "la otra ranura no se toca");
+        // El registro vive hasta que la tarea suelta su `Run` (el token solo se cancela).
+        drop(review);
+        assert!(!svc.cancel_op("tab-1", review_op), "ya dada de baja");
+        drop(commit);
+        assert!(!svc.is_running("tab-1"));
+    }
+
+    /// Al soltar un `Run` se da de baja solo su ranura, no las demás de la pestaña.
+    #[test]
+    fn al_soltar_el_run_se_da_de_baja_solo_su_ranura() {
+        let (_dir, svc) = service();
+        let commit = svc.begin("tab-1");
+        {
+            let _review = svc.begin_keyed("tab-1", SLOT_REVIEW);
+        }
+        assert!(
+            !svc.cancel_keyed("tab-1", SLOT_REVIEW),
+            "la revisión ya se dio de baja"
+        );
+        assert!(svc.cancel_keyed("tab-1", SLOT_GENERATE), "el commit sigue");
+        drop(commit);
+        assert!(!svc.is_running("tab-1"), "la pestaña queda libre");
     }
 }

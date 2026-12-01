@@ -1,5 +1,6 @@
 {
   "capabilities": {
+    "aiReview": true,
     "autoComplete": true,
     "draft": true,
     "provider": "azureDevOps",

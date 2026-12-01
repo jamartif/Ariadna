@@ -30,6 +30,17 @@ export function createTauriPullRequests(): PullRequestApi {
         reopenPullRequest: (tabId, id) => call('reopen_pull_request', { tabId, id }),
         prConflicts: (tabId, id) => call('pr_conflicts', { tabId, id }),
         aiPrConflictOptions: (tabId, id, path) => call('ai_pr_conflict_options', { tabId, id, path }),
-        prApplyConflicts: (tabId, id, resolutions) => call('pr_apply_conflicts', { tabId, id, resolutions })
+        prApplyConflicts: (tabId, id, resolutions) => call('pr_apply_conflicts', { tabId, id, resolutions }),
+        /**
+         * «Revisar con IA» (alpha.18): lanza la revisión de la PR con el backend configurado.
+         * Resuelve con el informe final (`partial: true` si se cancela a mitad) o rechaza con
+         * `ApiError`. El progreso llega por el evento `ai-review-progress`. Sin consentimiento
+         * pendiente rechaza con `AI_CONSENT_REQUIRED`.
+         */
+        aiReviewPullRequest: (tabId, id, options) => call('ai_review_pull_request', { tabId, id, options }),
+        /** Cancela la revisión en curso de la pestaña; el informe parcial se conserva. */
+        aiReviewCancel: (tabId) => call('ai_review_cancel', { tabId }),
+        /** Último informe guardado de la PR en esa pestaña, o `null` si no hay ninguno. */
+        aiReviewGet: (tabId, id) => call('ai_review_get', { tabId, id })
       };
     }

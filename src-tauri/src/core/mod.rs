@@ -15,6 +15,8 @@ pub mod menu;
 mod merge_ops;
 mod pr_conflicts;
 mod pr_ops;
+mod pr_review_ops;
+pub mod pr_review_store;
 pub mod prompter;
 pub mod refs_ops;
 mod remote_ops;
@@ -31,7 +33,12 @@ pub use api::{
     AiAccounts, AiAccountsRequest, AiCommitOptions, AiCommitReport, AiCommitSuggestion,
     AiConflictSuggestion, AiContextPreview, AiExcludeReason, AiExcludedFile, AiLoginInfo,
     AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo, AiProviderState,
-    AiPullRequestOptions, AiPullRequestSuggestion, AiSettingsPatch, AiState, AmendDraft,
+    AiPullRequestOptions, AiPullRequestSuggestion, AiReviewBuild, AiReviewCategory,
+    AiReviewChangeKind, AiReviewCheckVerdict, AiReviewComment, AiReviewEvent, AiReviewEventKind,
+    AiReviewFileWalkthrough, AiReviewIntentMatch, AiReviewLocalCheck, AiReviewMissingTest,
+    AiReviewOptions, AiReviewPhase, AiReviewReport, AiReviewRisk, AiReviewSeverity, AiReviewSide,
+    AiReviewStats, AiReviewSuggestion, AiReviewSynthesis, AiReviewVerdict,
+    AiReviewWalkthroughGroup, AiReviewWalkthroughStatus, AiSettingsPatch, AiState, AmendDraft,
     ApiSessionEvent, ApiSessionEventKind, ApiSnapshot, AppEvent, AppState, CloneProgressEvent,
     Closed, CommitResult, CredentialTest, Done, EventSink, GitInfo, HunkArg, ModelPatch,
     NoticeEvent, OpenResult, PrConflictApplied, PrConflictFile, PrConflictOption,
@@ -50,8 +57,10 @@ pub use merge_ops::{
     MergeState,
 };
 pub use pr_ops::{
-    CommentInput, PrAction, PrCheckout, PrDiff, PrOmitted, PrProviderFactory, PrSupport,
+    CommentInput, PrAction, PrCheckout, PrDiff, PrOmitted, PrProviderFactory, PrReviewExtras,
+    PrSupport,
 };
+pub use pr_review_store::{PrReviewStore, StoredReport, STORED_REPORT_FORMAT};
 pub use prompter::Prompter;
 pub use refs_ops::ExtraRefs;
 pub use remote_ops::{RemoteView, WebTarget};

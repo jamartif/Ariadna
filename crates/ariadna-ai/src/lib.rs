@@ -6,6 +6,8 @@
 //!
 //! Módulos:
 //! - [`models`]: tipos de dominio, errores y ajustes.
+//! - [`backend`]: [`LlmBackend`](backend::LlmBackend), frontera de texto para la
+//!   revisión de PRs (CLI por defecto).
 //! - [`env`]: listas blancas de entorno por proveedor (RF-IA3).
 //! - [`login`]: inicio de sesión oficial en el entorno aislado del perfil.
 //! - [`commands`]: argumentos de cada CLI, aislados en un único módulo (RF-IA1).
@@ -15,6 +17,7 @@
 //! - [`provider`]: trait [`AiProvider`] e implementación [`CliProvider`].
 //! - [`orchestrator`]: perfiles, modo Auto y cola (RF-IA8/IA9, §5.1.1).
 
+pub mod backend;
 pub mod commands;
 pub mod env;
 pub mod login;
@@ -25,6 +28,7 @@ pub mod prompt;
 pub mod provider;
 pub mod resolve;
 
+pub use backend::{CliBackend, LlmBackend, LlmRequest};
 pub use models::{
     is_valid_model_name, suggested_models, AccountInfo, AccountState, AiContextPolicy, AiError,
     AiSettings, AiSuggestion, Availability, CommitLanguage, CommitOptions, CommitStyle,

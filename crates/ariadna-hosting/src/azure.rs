@@ -25,9 +25,33 @@ use crate::remote::{Provider, RemoteInfo};
 
 const API: &str = "7.1";
 const API_PREVIEW: &str = "7.1-preview.1";
-/// Archivos que se comparan como máximo en `diff` y tamaño máximo de cada uno.
+/// Archivos que se comparan como máximo en `diff` (valor por defecto histórico) y tamaño
+/// máximo de cada uno.
 const MAX_DIFF_FILES: usize = 100;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
+/// Máximo de ids por llamada a `_apis/wit/workitems` (límite documentado de la API REST).
+const MAX_WORK_ITEM_IDS: usize = 200;
+/// Campos que se piden de cada work item (la descripción y los criterios llegan en HTML y se
+/// convierten a texto plano en [`html_to_text`]).
+const WORK_ITEM_FIELDS: &str = "System.Title,System.WorkItemType,System.State,System.Description,Microsoft.VSTS.Common.AcceptanceCriteria";
+
+/// Topes del cálculo de diff de una PR. El valor por defecto mantiene el comportamiento
+/// histórico ([`MAX_DIFF_FILES`]); la revisión con IA pide topes propios (plan
+/// `ai-pr-review-azure-devops`, F1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffLimits {
+    /// Número máximo de archivos que se comparan; el resto entra en el resultado como
+    /// `omitted`. `0` omite todos.
+    pub max_files: usize,
+}
+
+impl Default for DiffLimits {
+    fn default() -> Self {
+        Self {
+            max_files: MAX_DIFF_FILES,
+        }
+    }
+}
 
 pub struct AzureDevOps {
     http: Http,
@@ -100,7 +124,7 @@ struct AzPr {
     auto_complete_set_by: Option<AzIdentity>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct AzList<T> {
     #[serde(default = "Vec::new")]
     value: Vec<T>,
@@ -171,6 +195,14 @@ struct AzCommitAuthor {
 struct AzPolicyEval {
     status: Option<String>,
     configuration: Option<AzPolicyConfig>,
+    /// Contexto de la evaluación: trae el `buildId` en las políticas de build.
+    context: Option<AzPolicyContext>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzPolicyContext {
+    build_id: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -184,6 +216,8 @@ struct AzPolicyConfig {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct AzPolicyType {
+    /// Identificador del tipo de política (GUID en Azure DevOps Services).
+    id: Option<String>,
     display_name: Option<String>,
 }
 
@@ -192,6 +226,15 @@ struct AzPolicyType {
 struct AzWorkItem {
     id: Option<Value>,
     url: Option<String>,
+}
+
+/// Entrada de `_apis/wit/workitems?ids=…&fields=…` (los nombres de los campos llevan puntos,
+/// así que se leen de un `Value`).
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzWorkItemDetail {
+    id: Option<u64>,
+    fields: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -408,6 +451,178 @@ fn thread_of(t: &AzThread) -> Option<ReviewThread> {
         outdated: false,
         comments,
         can_resolve: true,
+    })
+}
+
+// --- HTML → texto plano (work items) ----------------------------------------------------------
+
+/// Etiquetas que delimitan bloque: al quitarlas dejan un salto de línea.
+const HTML_BLOCK_TAGS: [&str; 17] = [
+    "p",
+    "div",
+    "li",
+    "ul",
+    "ol",
+    "tr",
+    "table",
+    "blockquote",
+    "pre",
+    "br",
+    "hr",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+];
+
+/// Convierte el HTML con el que Azure DevOps devuelve los campos de texto de los work items
+/// (`System.Description`, `Microsoft.VSTS.Common.AcceptanceCriteria`) a texto plano, sin
+/// dependencias: quita las etiquetas (el cierre de los bloques habituales y `<br>` dejan salto
+/// de línea) y decodifica las entidades básicas y numéricas. El resultado nunca se renderiza
+/// como HTML.
+///
+/// **NO VERIFICADO** con HTML real del servidor (ver `docs/pull-requests.md`).
+fn html_to_text(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        text.push_str(&rest[..open]);
+        match rest[open..].find('>') {
+            Some(close_rel) => {
+                let tag = &rest[open + 1..open + close_rel];
+                rest = &rest[open + close_rel + 1..];
+                if breaks_line(tag) {
+                    text.push('\n');
+                }
+            }
+            // Etiqueta sin cerrar: se descarta lo que queda (no hay texto legible después).
+            None => rest = "",
+        }
+    }
+    text.push_str(rest);
+    tidy(&decode_entities(&text))
+}
+
+/// ¿La etiqueta deja un salto de línea? Solo el **cierre** de un bloque (`</p>`, `</div>`…)
+/// corta; las aperturas no (evita dobles saltos), salvo `<br>` y sus variantes.
+fn breaks_line(tag: &str) -> bool {
+    let trimmed = tag.trim();
+    if let Some(name) = trimmed.strip_prefix('/') {
+        return HTML_BLOCK_TAGS.contains(&name);
+    }
+    // `<br>`, `<br/>`, `<br />`, `<BR>`… cortan; el resto de aperturas no.
+    trimmed
+        .split_whitespace()
+        .next()
+        .map(|name| name.trim_end_matches('/').to_ascii_lowercase())
+        .is_some_and(|name| name == "br")
+}
+
+/// Decodifica `&amp; &lt; &gt; &quot; &apos; &nbsp;` y las numéricas (`&#65;`, `&#x41;`). Las
+/// entidades desconocidas se dejan tal cual.
+fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            // Entidad corta y cerrada: como mucho 12 caracteres hasta el «;».
+            if let Some(end) = s[i..].find(';').filter(|r| *r <= 12) {
+                let entity = &s[i + 1..i + end];
+                let replacement = match entity {
+                    "amp" => Some("&".to_owned()),
+                    "lt" => Some("<".to_owned()),
+                    "gt" => Some(">".to_owned()),
+                    "quot" => Some("\"".to_owned()),
+                    "apos" => Some("'".to_owned()),
+                    "nbsp" => Some(" ".to_owned()),
+                    _ => parse_numeric_entity(entity),
+                };
+                if let Some(r) = replacement {
+                    out.push_str(&r);
+                    i += end + 1;
+                    continue;
+                }
+            }
+        }
+        let c = s[i..].chars().next().unwrap_or('&');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// `&#65;` y `&#x41;` → carácter. Los códigos que no dan un carácter imprimible devuelven
+/// `None` y la entidad se queda tal cual.
+fn parse_numeric_entity(entity: &str) -> Option<String> {
+    let number = entity.strip_prefix('#')?;
+    let code = match number
+        .strip_prefix('x')
+        .or_else(|| number.strip_prefix('X'))
+    {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => number.parse::<u32>().ok(),
+    }?;
+    char::from_u32(code)
+        .filter(|c| !c.is_control())
+        .map(|c| c.to_string())
+}
+
+/// Recorta cada línea y colapsa las líneas vacías consecutivas a una sola.
+fn tidy(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut blanks = 0;
+    for line in s.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            blanks += 1;
+        } else {
+            blanks = 0;
+        }
+        if blanks <= 1 {
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// [`WorkItemRef`] con solo lo que da el listado de la PR (ids).
+fn work_item_ref(id: u64, url: Option<String>) -> WorkItemRef {
+    WorkItemRef {
+        id,
+        url,
+        title: None,
+        state: None,
+        work_item_type: None,
+        description: None,
+        acceptance_criteria: None,
+    }
+}
+
+/// [`WorkItemRef`] desde `_apis/wit/workitems` con campos. La descripción y los criterios de
+/// aceptación llegan en HTML y se convierten a texto plano.
+fn work_item_of(w: AzWorkItemDetail) -> Option<WorkItemRef> {
+    let id = w.id?;
+    let fields = w.fields.unwrap_or_default();
+    let field = |name: &str| fields.get(name).and_then(Value::as_str).map(str::to_owned);
+    Some(WorkItemRef {
+        id,
+        url: None,
+        title: field("System.Title"),
+        state: field("System.State"),
+        work_item_type: field("System.WorkItemType"),
+        description: field("System.Description")
+            .map(|html| html_to_text(&html))
+            .filter(|t| !t.is_empty()),
+        acceptance_criteria: field("Microsoft.VSTS.Common.AcceptanceCriteria")
+            .map(|html| html_to_text(&html))
+            .filter(|t| !t.is_empty()),
     })
 }
 
@@ -707,10 +922,21 @@ impl AzureDevOps {
             .into_iter()
             .map(|e| {
                 let cfg = e.configuration.unwrap_or_default();
+                let kind = cfg.kind.as_ref().and_then(|t| {
+                    // El `displayName` es el nombre legible del tipo («Build», «Minimum
+                    // number of reviewers»…); el `id` es un GUID y queda como último recurso.
+                    t.display_name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .or(t.id.as_deref())
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned)
+                });
                 PolicyCheck {
                     name: cfg
                         .kind
                         .and_then(|k| k.display_name)
+                        .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| "Política".into()),
                     status: match e.status.as_deref() {
                         Some("approved") => CheckStatus::Passing,
@@ -721,6 +947,8 @@ impl AzureDevOps {
                     },
                     blocking: cfg.is_blocking,
                     url: None,
+                    kind,
+                    build_id: e.context.and_then(|c| c.build_id),
                 }
             })
             .collect())
@@ -736,9 +964,45 @@ impl AzureDevOps {
                     Value::Number(n) => n.as_u64()?,
                     _ => return None,
                 };
-                Some(WorkItemRef { id, url: w.url })
+                Some(work_item_ref(id, w.url))
             })
             .collect())
+    }
+
+    /// Detalle de work items para el contexto de la revisión con IA: título, tipo, estado,
+    /// descripción y criterios de aceptación (estos dos últimos llegan en HTML y se convierten
+    /// a texto plano con [`html_to_text`]). Pide como máximo [`MAX_WORK_ITEM_IDS`] ids por
+    /// llamada. **NO VERIFICADO** con servidor real.
+    ///
+    /// Si el token no llega al scope de Work Items (401/403) o el recurso no existe (404), se
+    /// degrada igual que [`Self::policies`]: se devuelve lo que se haya podido leer y no se
+    /// aborta la operación que la llama.
+    pub async fn work_item_details(&self, ids: &[u64]) -> HostingResult<Vec<WorkItemRef>> {
+        let mut out = Vec::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let op = self.op().await?;
+        for chunk in ids.chunks(MAX_WORK_ITEM_IDS) {
+            let ids_query = chunk
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let url = build_url(
+                &self.base,
+                &["_apis", "wit", "workitems"],
+                &[
+                    ("ids", ids_query.as_str()),
+                    ("fields", WORK_ITEM_FIELDS),
+                    ("api-version", API),
+                ],
+            )?;
+            // Degradación como `policies`: sin scope, lista vacía (o parcial si falla un trozo).
+            let page: AzList<AzWorkItemDetail> = soft(self.get(&op, url).await)?;
+            out.extend(page.value.into_iter().filter_map(work_item_of));
+        }
+        Ok(out)
     }
 
     async fn commits(&self, op: &Op, id: u64) -> HostingResult<Vec<PrCommit>> {
@@ -797,6 +1061,133 @@ impl AzureDevOps {
         let t: AzThread = reply.json()?;
         thread_of(&t).ok_or_else(|| HostingError::bad("Azure DevOps devolvió un hilo vacío."))
     }
+
+    /// Diff de la última iteración con topes propios (la revisión con IA pide más archivos que
+    /// el límite histórico de [`DiffLimits::default`]). Los archivos por encima del tope
+    /// entran en el resultado como `omitted`, sin pedirse al servidor.
+    pub async fn diff_with_limits(
+        &self,
+        id: u64,
+        limits: DiffLimits,
+    ) -> HostingResult<Vec<FilePatch>> {
+        let op = self.op().await?;
+        self.diff_inner(&op, id, limits).await
+    }
+
+    async fn diff_inner(
+        &self,
+        op: &Op,
+        id: u64,
+        limits: DiffLimits,
+    ) -> HostingResult<Vec<FilePatch>> {
+        let its = self.iterations(op, id).await?;
+        let Some(last) = its.iter().max_by_key(|i| i.id) else {
+            return Ok(Vec::new());
+        };
+        let head = last
+            .source_ref_commit
+            .as_ref()
+            .and_then(|c| c.commit_id.clone())
+            .ok_or_else(|| HostingError::bad("Azure DevOps no devolvió la cabeza de la PR."))?;
+        let base = last
+            .common_ref_commit
+            .as_ref()
+            .and_then(|c| c.commit_id.clone())
+            .ok_or_else(|| HostingError::bad("Azure DevOps no devolvió el ancestro común."))?;
+        let changes = self.changes(op, id, last.id).await?;
+        let mut out = Vec::new();
+        for (n, c) in changes.iter().filter_map(change_of).enumerate() {
+            let mut change = c;
+            if n >= limits.max_files {
+                out.push(FilePatch {
+                    change,
+                    patch: None,
+                    omitted: Some(format!(
+                        "Solo se comparan los primeros {} archivos.",
+                        limits.max_files
+                    )),
+                });
+                continue;
+            }
+            let old_path = change
+                .old_path
+                .clone()
+                .unwrap_or_else(|| change.path.clone());
+            let old = if change.status == FileStatus::Added {
+                Some(Vec::new())
+            } else {
+                self.item_text(op, &old_path, &base).await?
+            };
+            let new = if change.status == FileStatus::Deleted {
+                Some(Vec::new())
+            } else {
+                self.item_text(op, &change.path, &head).await?
+            };
+            let (Some(old), Some(new)) = (old, new) else {
+                out.push(FilePatch {
+                    change,
+                    patch: None,
+                    omitted: Some("No se pudo leer el archivo en el servidor.".into()),
+                });
+                continue;
+            };
+            if is_binary(&old) || is_binary(&new) {
+                change.binary = true;
+                out.push(FilePatch {
+                    change,
+                    patch: None,
+                    omitted: Some("Archivo binario.".into()),
+                });
+                continue;
+            }
+            if old.len() > MAX_FILE_BYTES || new.len() > MAX_FILE_BYTES {
+                out.push(FilePatch {
+                    change,
+                    patch: None,
+                    omitted: Some(
+                        "Archivo demasiado grande para compararlo (más de 1 MiB).".into(),
+                    ),
+                });
+                continue;
+            }
+            let (o, nw) = (
+                String::from_utf8_lossy(&old).into_owned(),
+                String::from_utf8_lossy(&new).into_owned(),
+            );
+            let diff = TextDiff::from_lines(&o, &nw);
+            let (mut add, mut del) = (0u32, 0u32);
+            for ch in diff.iter_all_changes() {
+                match ch.tag() {
+                    ChangeTag::Insert => add += 1,
+                    ChangeTag::Delete => del += 1,
+                    ChangeTag::Equal => {}
+                }
+            }
+            change.additions = Some(add);
+            change.deletions = Some(del);
+            let a = if change.status == FileStatus::Added {
+                "/dev/null".to_owned()
+            } else {
+                format!("a/{old_path}")
+            };
+            let b = if change.status == FileStatus::Deleted {
+                "/dev/null".to_owned()
+            } else {
+                format!("b/{}", change.path)
+            };
+            let patch = diff
+                .unified_diff()
+                .context_radius(3)
+                .header(&a, &b)
+                .to_string();
+            out.push(FilePatch {
+                change,
+                patch: (add + del > 0).then_some(patch),
+                omitted: None,
+            });
+        }
+        Ok(out)
+    }
 }
 
 #[async_trait]
@@ -825,6 +1216,7 @@ impl PullRequestProvider for AzureDevOps {
             resolve_threads: true,
             work_items: true,
             draft: true,
+            ai_review: true,
         }
     }
 
@@ -942,113 +1334,7 @@ impl PullRequestProvider for AzureDevOps {
     }
 
     async fn diff(&self, id: u64) -> HostingResult<Vec<FilePatch>> {
-        let op = self.op().await?;
-        let its = self.iterations(&op, id).await?;
-        let Some(last) = its.iter().max_by_key(|i| i.id) else {
-            return Ok(Vec::new());
-        };
-        let head = last
-            .source_ref_commit
-            .as_ref()
-            .and_then(|c| c.commit_id.clone())
-            .ok_or_else(|| HostingError::bad("Azure DevOps no devolvió la cabeza de la PR."))?;
-        let base = last
-            .common_ref_commit
-            .as_ref()
-            .and_then(|c| c.commit_id.clone())
-            .ok_or_else(|| HostingError::bad("Azure DevOps no devolvió el ancestro común."))?;
-        let changes = self.changes(&op, id, last.id).await?;
-        let mut out = Vec::new();
-        for (n, c) in changes.iter().filter_map(change_of).enumerate() {
-            let mut change = c;
-            if n >= MAX_DIFF_FILES {
-                out.push(FilePatch {
-                    change,
-                    patch: None,
-                    omitted: Some(format!(
-                        "Solo se comparan los primeros {MAX_DIFF_FILES} archivos."
-                    )),
-                });
-                continue;
-            }
-            let old_path = change
-                .old_path
-                .clone()
-                .unwrap_or_else(|| change.path.clone());
-            let old = if change.status == FileStatus::Added {
-                Some(Vec::new())
-            } else {
-                self.item_text(&op, &old_path, &base).await?
-            };
-            let new = if change.status == FileStatus::Deleted {
-                Some(Vec::new())
-            } else {
-                self.item_text(&op, &change.path, &head).await?
-            };
-            let (Some(old), Some(new)) = (old, new) else {
-                out.push(FilePatch {
-                    change,
-                    patch: None,
-                    omitted: Some("No se pudo leer el archivo en el servidor.".into()),
-                });
-                continue;
-            };
-            if is_binary(&old) || is_binary(&new) {
-                change.binary = true;
-                out.push(FilePatch {
-                    change,
-                    patch: None,
-                    omitted: Some("Archivo binario.".into()),
-                });
-                continue;
-            }
-            if old.len() > MAX_FILE_BYTES || new.len() > MAX_FILE_BYTES {
-                out.push(FilePatch {
-                    change,
-                    patch: None,
-                    omitted: Some(
-                        "Archivo demasiado grande para compararlo (más de 1 MiB).".into(),
-                    ),
-                });
-                continue;
-            }
-            let (o, nw) = (
-                String::from_utf8_lossy(&old).into_owned(),
-                String::from_utf8_lossy(&new).into_owned(),
-            );
-            let diff = TextDiff::from_lines(&o, &nw);
-            let (mut add, mut del) = (0u32, 0u32);
-            for ch in diff.iter_all_changes() {
-                match ch.tag() {
-                    ChangeTag::Insert => add += 1,
-                    ChangeTag::Delete => del += 1,
-                    ChangeTag::Equal => {}
-                }
-            }
-            change.additions = Some(add);
-            change.deletions = Some(del);
-            let a = if change.status == FileStatus::Added {
-                "/dev/null".to_owned()
-            } else {
-                format!("a/{old_path}")
-            };
-            let b = if change.status == FileStatus::Deleted {
-                "/dev/null".to_owned()
-            } else {
-                format!("b/{}", change.path)
-            };
-            let patch = diff
-                .unified_diff()
-                .context_radius(3)
-                .header(&a, &b)
-                .to_string();
-            out.push(FilePatch {
-                change,
-                patch: (add + del > 0).then_some(patch),
-                omitted: None,
-            });
-        }
-        Ok(out)
+        self.diff_with_limits(id, DiffLimits::default()).await
     }
 
     async fn threads(&self, id: u64) -> HostingResult<Vec<ReviewThread>> {
@@ -1215,5 +1501,61 @@ impl PullRequestProvider for AzureDevOps {
             .await?;
         let updated: AzPr = reply.json()?;
         self.build_detail(&op, updated).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Pruebas del limpiador de HTML de los work items (sin dependencias de terceros).
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::html_to_text;
+
+    #[test]
+    fn html_quita_etiquetas_y_conserva_los_saltos_de_bloque() {
+        assert_eq!(
+            html_to_text("<div>Hola</div><div>mundo</div>"),
+            "Hola\nmundo"
+        );
+        assert_eq!(html_to_text("<p>uno<br/>dos</p>"), "uno\ndos");
+        assert_eq!(html_to_text("<ul><li>a</li><li>b</li></ul>"), "a\nb");
+        // Las etiquetas en línea desaparecen sin dejar salto.
+        assert_eq!(
+            html_to_text("un <b>negrita</b> y <i>cursiva</i>"),
+            "un negrita y cursiva"
+        );
+        // Con atributos.
+        assert_eq!(html_to_text("<div class=\"x\">texto</div>"), "texto");
+        // Etiqueta sin cerrar: se descarta lo que queda.
+        assert_eq!(html_to_text("visible <div sin cerrar"), "visible");
+    }
+
+    #[test]
+    fn html_decodifica_entidades() {
+        assert_eq!(
+            html_to_text("a &amp; b &lt;c&gt; &#65;&#x42;"),
+            "a & b <c> AB"
+        );
+        assert_eq!(html_to_text("&quot;q&quot; &apos;p&apos;"), "\"q\" 'p'");
+        // `&nbsp;` se normaliza a espacio (y no rompe las palabras al recortar líneas).
+        assert_eq!(html_to_text("a&nbsp;b"), "a b");
+        // Desconocidas o mal formadas: tal cual. Los códigos numéricos que no dan un carácter
+        // imprimible tampoco se decodifican.
+        assert_eq!(html_to_text("&foo; &amp 5 & 6"), "&foo; &amp 5 & 6");
+        assert_eq!(html_to_text("x&#0;y"), "x&#0;y");
+    }
+
+    #[test]
+    fn html_colapsa_lineas_vacias_y_recorta() {
+        assert_eq!(html_to_text("<div>a</div>\n\n\n<div>b</div>"), "a\n\nb");
+        assert_eq!(html_to_text("  <p>  con espacios  </p>  "), "con espacios");
+        assert_eq!(html_to_text(""), "");
+        assert_eq!(html_to_text("<div></div>"), "");
+    }
+
+    #[test]
+    fn html_conserva_caracteres_unicode() {
+        assert_eq!(html_to_text("<p>café ñ 🦀</p>"), "café ñ 🦀");
+        assert_eq!(html_to_text("…—«»&#8212;"), "…—«»—");
     }
 }

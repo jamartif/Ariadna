@@ -11,6 +11,7 @@
  *  - `GitPath` es `string` (UTF-8) o `number[]` (bytes no UTF-8).
  */
 import type { LanguagePref } from '$lib/i18n';
+import type { AiReviewEvent } from './prReviewTypes';
 
 export type GitPath = string | number[];
 
@@ -890,6 +891,8 @@ export interface ApiEvents {
   notice: Notice;
   /** Elemento del menú nativo pulsado: `id` es un id del registro de atajos. */
   'menu-action': MenuAction;
+  /** Progreso de «Revisar con IA» (§3.9 del plan): una revisión por pestaña. */
+  'ai-review-progress': AiReviewEvent;
 }
 
 export interface MenuAction {

@@ -2,6 +2,7 @@
   import { t, tn } from '$lib/i18n';
   import type { PrDetailView } from '$lib/stores/pullRequests.svelte';
   import { prOf } from '$lib/stores/pullRequests.svelte';
+  import { aiReviewOf } from '$lib/stores/prReview.svelte';
   import type { TabState } from '$lib/stores/tab.svelte';
   import { safeHttpsUrl } from '$lib/util/markdown';
   import { CHECK_ICON, CHECK_LABEL, CHECK_TONE, MERGE_LABEL, STATE_ICON, STATE_LABEL, STATE_TONE } from '$lib/util/pr';
@@ -9,6 +10,8 @@
   import EmptyState from './EmptyState.svelte';
   import Icon from './Icon.svelte';
   import MarkdownView from './MarkdownView.svelte';
+  import PrAiReviewButton from './PrAiReviewButton.svelte';
+  import PrAiReviewPanel from './PrAiReviewPanel.svelte';
   import PrBadge from './PrBadge.svelte';
   import PrComposer from './PrComposer.svelte';
   import PrCompleteForm from './PrCompleteForm.svelte';
@@ -24,6 +27,7 @@
   let { tab }: { tab: TabState } = $props();
 
   const pr = $derived(prOf(tab));
+  const review = $derived(aiReviewOf(tab));
   const d = $derived(pr.detail);
   const provider = $derived(pr.support?.provider);
   const github = $derived(provider === 'github');
@@ -56,11 +60,14 @@
     }
   }
 
-  const VIEWS: { id: PrDetailView; label: 'pr.tab.overview' | 'pr.tab.files' | 'pr.tab.conversation' }[] = [
+  const VIEWS: { id: PrDetailView; label: 'pr.tab.overview' | 'pr.tab.files' | 'pr.tab.conversation' | 'pr.tab.aiReview' }[] = [
     { id: 'overview', label: 'pr.tab.overview' },
     { id: 'files', label: 'pr.tab.files' },
-    { id: 'conversation', label: 'pr.tab.conversation' }
+    { id: 'conversation', label: 'pr.tab.conversation' },
+    { id: 'aiReview', label: 'pr.tab.aiReview' }
   ];
+  // «Revisión IA» solo existe donde el proveedor la admite (Azure DevOps, alpha.18).
+  const views = $derived(pr.caps?.aiReview ? VIEWS : VIEWS.filter((v) => v.id !== 'aiReview'));
 
   // Cambiar de PR cierra los formularios de acción.
   $effect(() => {
@@ -71,13 +78,13 @@
 
   function tabKey(e: KeyboardEvent, i: number) {
     let n = i;
-    if (e.key === 'ArrowRight') n = (i + 1) % VIEWS.length;
-    else if (e.key === 'ArrowLeft') n = (i - 1 + VIEWS.length) % VIEWS.length;
+    if (e.key === 'ArrowRight') n = (i + 1) % views.length;
+    else if (e.key === 'ArrowLeft') n = (i - 1 + views.length) % views.length;
     else if (e.key === 'Home') n = 0;
-    else if (e.key === 'End') n = VIEWS.length - 1;
+    else if (e.key === 'End') n = views.length - 1;
     else return;
     e.preventDefault();
-    const v = VIEWS[n];
+    const v = views[n];
     if (!v) return;
     pr.setView(v.id);
     queueMicrotask(() => document.getElementById(`pr-view-${v.id}`)?.focus());
@@ -146,6 +153,9 @@
             <Icon name="circle-check" size={14} />{t('pr.review.open')}
           </button>
         {/if}
+        {#if pr.caps?.aiReview}
+          <PrAiReviewButton {pr} {review} />
+        {/if}
         <button type="button" class="btn" onclick={() => void pr.checkout()} disabled={pr.busyAny}>
           {#if pr.busy === 'checkout'}<Icon name="loader" size={14} spin />{:else}<Icon name="download" size={14} />{/if}{t('pr.checkout')}
         </button>
@@ -182,7 +192,7 @@
     {/if}
 
     <div class="views" role="tablist" aria-label={t('pr.views')}>
-      {#each VIEWS as v, i (v.id)}
+      {#each views as v, i (v.id)}
         <button
           type="button"
           role="tab"
@@ -198,6 +208,7 @@
           {t(v.label)}
           {#if v.id === 'files'}<span class="chip">{d.files.length}</span>{/if}
           {#if v.id === 'conversation' && pr.threads.length > 0}<span class="chip" title={tn('pr.activeThreads', pr.activeThreads)}>{pr.activeThreads}</span>{/if}
+          {#if v.id === 'aiReview' && review.report && review.report.comments.length > 0}<span class="chip" title={t('pr.aiReview.comments')}>{review.report.comments.length}</span>{/if}
         </button>
       {/each}
     </div>
@@ -286,6 +297,8 @@
         </div>
       {:else if pr.view === 'files'}
         <PrFiles {pr} />
+      {:else if pr.view === 'aiReview'}
+        <PrAiReviewPanel {pr} {review} />
       {:else}
         <div class="scroll">
           {#if pr.threadsError}

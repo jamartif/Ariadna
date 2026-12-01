@@ -21,12 +21,13 @@ use crate::core::{
     default_data_dir, locate_git, validate_external_url, AiAccounts, AiAccountsRequest,
     AiCommitOptions, AiCommitReport, AiCommitSuggestion, AiConflictSuggestion, AiContextPreview,
     AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPullRequestOptions,
-    AiPullRequestSuggestion, AiSettingsPatch, AiState, AmendDraft, ApiError, ApiSnapshot,
-    AppConfig, AppCore, AppEvent, AppState, AuthOptions, CliStatus, CloneAuthArg, CloneMethod,
-    Closed, CommitResult, ConflictResolution, ContinueResult, CredentialTest, DeviceLoginPoll,
-    DeviceLoginStart, Done, EventSink, GitDetect, GitIdentity, HunkArg, MergeStartResult,
-    MergeState, OpenResult, PrConflictApplied, PrConflictResolution, PrConflicts, Prompter,
-    PushBranchResult, RebaseOutcome, RemoteView, SavedReport, Settings, SettingsView, WebTarget,
+    AiPullRequestSuggestion, AiReviewOptions, AiReviewReport, AiSettingsPatch, AiState, AmendDraft,
+    ApiError, ApiSnapshot, AppConfig, AppCore, AppEvent, AppState, AuthOptions, CliStatus,
+    CloneAuthArg, CloneMethod, Closed, CommitResult, ConflictResolution, ContinueResult,
+    CredentialTest, DeviceLoginPoll, DeviceLoginStart, Done, EventSink, GitDetect, GitIdentity,
+    HunkArg, MergeStartResult, MergeState, OpenResult, PrConflictApplied, PrConflictResolution,
+    PrConflicts, Prompter, PushBranchResult, RebaseOutcome, RemoteView, SavedReport, Settings,
+    SettingsView, WebTarget,
 };
 
 use crate::core::{CommentInput, PrAction, PrCheckout, PrDiff, PrSupport};
@@ -104,6 +105,8 @@ impl EventSink for TauriSink {
             AppEvent::TabsChanged(p) => self.app.emit("tabs-changed", p),
             AppEvent::CloneProgress(p) => self.app.emit("clone-progress", p),
             AppEvent::Notice(p) => self.app.emit("notice", p),
+            // Progreso de la revisión de PR con IA (alpha.18): misma mecánica que el resto.
+            AppEvent::AiReview(p) => self.app.emit("ai-review-progress", p),
         };
         if let Err(e) = result {
             eprintln!("no se pudo emitir el evento: {e}");
@@ -651,6 +654,44 @@ fn save_commit_report(
 #[tauri::command]
 async fn pr_conflicts(core: State<'_, AppCore>, tab_id: String, id: u64) -> Cmd<PrConflicts> {
     core.pr_conflicts(&tab_id, id).await
+}
+
+/// Borra los informes de revisión de IA guardados de una pestaña: de la PR indicada o de
+/// todas las de su remoto si `prId` es `null` (botón de ajustes, decisión 10 de §8.4).
+#[tauri::command]
+async fn ai_review_forget(
+    core: State<'_, AppCore>,
+    tab_id: String,
+    pr_id: Option<u64>,
+) -> Cmd<usize> {
+    core.ai_review_forget(&tab_id, pr_id).await
+}
+
+/// Revisión de una pull request con IA (solo propone: el informe se queda en la UI).
+#[tauri::command]
+async fn ai_review_pull_request(
+    core: State<'_, AppCore>,
+    tab_id: String,
+    id: u64,
+    options: Option<AiReviewOptions>,
+) -> Cmd<AiReviewReport> {
+    core.ai_review_pull_request(&tab_id, id, options).await
+}
+
+/// Cancela la revisión en curso de la pestaña (su ranura; no la de commit).
+#[tauri::command]
+fn ai_review_cancel(core: State<'_, AppCore>, tab_id: String) -> Cmd<bool> {
+    core.ai_review_cancel(&tab_id)
+}
+
+/// Último informe de revisión guardado de esa PR, sin volver a llamar a la IA.
+#[tauri::command]
+async fn ai_review_get(
+    core: State<'_, AppCore>,
+    tab_id: String,
+    id: u64,
+) -> Cmd<Option<AiReviewReport>> {
+    core.ai_review_get(&tab_id, id).await
 }
 
 /// Alternativas de resolución de un fichero en conflicto (solo propone).
@@ -1230,6 +1271,10 @@ pub fn run() {
             ai_commit_report,
             save_commit_report,
             pr_conflicts,
+            ai_review_forget,
+            ai_review_pull_request,
+            ai_review_cancel,
+            ai_review_get,
             ai_pr_conflict_options,
             pr_apply_conflicts,
             ai_resolve_conflict,

@@ -22,6 +22,7 @@ tauri-build.workspace = true
 ariadna-git = { path = "../crates/ariadna-git" }
 ariadna-ai = { path = "../crates/ariadna-ai" }
 ariadna-hosting = { path = "../crates/ariadna-hosting" }
+ariadna-review = { path = "../crates/ariadna-review" }
 ariadna-process.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
