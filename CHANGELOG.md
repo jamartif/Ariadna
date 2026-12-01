@@ -5,6 +5,41 @@ Todos los cambios relevantes de Ariadna se documentan aquí.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto
 usa [versionado semántico](https://semver.org/lang/es/).
 
+## [0.1.0-alpha.18] - 2026-12-01
+
+**Respecto a `v0.1.0-alpha.17`:** primera entrega de la **revisión de pull requests con IA** en
+Azure DevOps: botón «Revisar con IA», progreso cancelable, pestaña «Revisión IA» con el informe y
+persistencia entre sesiones. **Solo lectura**: todavía no se publica nada en Azure DevOps.
+
+### Añadido
+- **Crate `ariadna-review`** (nuevo, sin E/S de red): tipos del informe, estimación de tokens,
+  diff con números de línea, troceado por bloques con presupuesto, prompts con delimitadores y nonce
+  (el diff y la descripción son contenido no confiable), parseo estricto con `serde`, validación de
+  anclas contra los hunks reales, checks deterministas y el pipeline que revisa bloque a bloque con
+  cancelación.
+- **Backend LLM por CLI**: `LlmBackend` + `CliBackend` sobre los CLI que ya usas (Claude, Codex,
+  Copilot). El prompt viaja **por stdin**, nunca por `argv`, y no hay claves nuevas que configurar.
+- **«Revisar con IA»** en la PR: botón con motivo cuando la IA no está configurada, progreso por fase
+  y por fichero, «Cancelar» (la revisión tiene su propia ranura de cancelación: no se pisa con
+  «Generar mensaje de commit»), y pestaña **«Revisión IA»** con resumen, nivel de riesgo, walkthrough
+  agrupado, checks (Azure DevOps / Ariadna / opinión de la IA, separados) y comentarios anclados o
+  marcados como «comentario general».
+- **Evento** `ai-review-progress` y comandos `ai_review_pull_request`, `ai_review_cancel`,
+  `ai_review_get` y `ai_review_forget`.
+- **Persistencia del informe** por remoto y PR en el directorio de datos, con truncado a 2 MB y
+  botón para borrarlo; marcar como obsoleto si la PR avanza (`sourceCommit`).
+- **Contexto de Azure DevOps**: tipo de política y build en los checks, detalle de work items
+  (título, estado y descripción convertida de HTML a texto) y tope de ficheros del diff
+  parametrizable para la revisión.
+- **Documentación**: `docs/ia-api.md` (spike de NaN/Anthropic/llavero, con lo que queda por
+  verificar), sección de spike en `docs/pull-requests.md` y contrato en `docs/ipc.md`.
+
+### Pendiente (necesita credenciales de Javier)
+- Spike real de Azure DevOps con PAT (builds, `statuses`, `wit/workitems`,
+  `pullRequestThreadContext`, `properties` en hilos): documentado y **sin verificar**.
+- Preajustes de modelos NaN: `GET /v1/models` responde **401** sin clave en esta máquina, así que los
+  modelos se rellenarán desde `/models` cuando haya clave. Aplazado a la fase del backend HTTP.
+
 ## [0.1.0-alpha.17] - 2026-11-23
 
 **Respecto a `v0.1.0-alpha.16`:** «Preparar todo» deja de fallar con repositorios anidados, el
