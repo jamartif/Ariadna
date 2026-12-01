@@ -634,13 +634,15 @@ Verificación según `AGENTS.md`: en iteración solo el test del fichero tocado;
 
 - [ ] Spike Azure DevOps con PAT real en un proyecto de prueba: builds de PR, `statuses`,
       `wit/workitems`, `pullRequestThreadContext`, `properties` en hilos; anotar en
-      `docs/pull-requests.md`.
+      `docs/pull-requests.md` (sección «Spike de Azure DevOps para la revisión con IA», ya creada
+      con los `curl` y los scopes del PAT).
 - [ ] Spike LLM: Anthropic `tool_choice` forzado y NaN `api.nan.builders/v1`
       (`/models`, `json_schema` strict, streaming SSE) con un diff de fixture; anotar en **(nuevo)**
-      `docs/ia-api.md`.
+      `docs/ia-api.md` (ya creada como plantilla con veredictos SIN VERIFICAR).
 - [ ] Spike `keyring` en Windows (Credential Manager), macOS (Keychain), Linux (Secret Service) y WSL.
 - [x] Decidido: validación manual con `serde` (sin `jsonschema`). Pendiente: nombre del crate; extraer `http.rs` común.
 - **Aceptación:** documento de spike con OK/FALLO por punto; decisiones registradas en este plan.
+- **Pendiente de Javier: PAT real de Azure DevOps y clave de NaN.**
 
 ### F1 — `alpha.18`: motor de revisión con backend CLI, solo lectura, informe en panel
 
