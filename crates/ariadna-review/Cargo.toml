@@ -11,6 +11,11 @@ ariadna-ai = { path = "../ariadna-ai" }
 ariadna-hosting = { path = "../ariadna-hosting" }
 serde.workspace = true
 serde_json.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+async-trait.workspace = true
 
 [lints]
 workspace = true

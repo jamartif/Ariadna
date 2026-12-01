@@ -143,8 +143,11 @@ version = "0.1.0-alpha.17"
 dependencies = [
  "ariadna-ai",
  "ariadna-hosting",
+ "async-trait",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

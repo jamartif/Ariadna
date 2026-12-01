@@ -1,0 +1,1326 @@
+//! Pipeline de revisión (§3.4 del plan): revisión determinista con llamadas al
+//! LLM acotadas por bloques (§3.5).
+//!
+//! Flujo: excluir sensibles/ignorados → filtrar por `max_files` priorizando
+//! código → trocear → revisar bloque a bloque (validando, anclando y
+//! deduplicando) → síntesis opcional → componer el [`ReviewReport`]. Cada paso
+//! comprueba el token de cancelación: al cancelar a mitad se devuelve el
+//! informe **parcial** (`partial: true`) con lo ya validado, nunca un error.
+//!
+//! Sin E/S de red: las llamadas al modelo las hace el [`LlmBackend`] que
+//! recibe, y el progreso se reporta por [`ReviewProgress`].
+
+use std::collections::HashMap;
+use std::fmt;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use ariadna_ai::prompt::is_sensitive_path;
+use ariadna_ai::{AiError, LlmBackend, LlmRequest};
+use ariadna_hosting::{FilePatch, PolicyCheck, WorkItemRef};
+use tokio_util::sync::CancellationToken;
+
+use crate::anchor;
+use crate::checks::{self, ChecksInput};
+use crate::chunk::chunk;
+use crate::model::{
+    CheckVerdict, FileWalkthrough, ReviewComment, ReviewReport, ReviewStats, Severity, Synthesis,
+    WalkthroughStatus,
+};
+use crate::numbered::{number_file, NumberedFile};
+use crate::parse::{parse_file_review, parse_synthesis};
+use crate::prompts::{repair_note, PrMeta, PromptBuilder};
+use crate::tokens::estimate_tokens;
+
+// --- tipos públicos (los consume src-tauri) --------------------------------------------------
+
+/// Error tipado del motor de revisión.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReviewError {
+    /// La revisión supera el tope global de tokens (`AI_REVIEW_TOO_LARGE`).
+    TooLarge,
+    /// La salida del modelo no se pudo validar.
+    BadOutput(String),
+    /// La revisión se canceló antes de poder validar nada.
+    Cancelled,
+    /// El backend LLM falló.
+    Backend(String),
+}
+
+impl ReviewError {
+    /// Código estable del error (para mapear a `AI_*` en la capa Tauri).
+    pub fn code(&self) -> &'static str {
+        match self {
+            ReviewError::TooLarge => "AI_REVIEW_TOO_LARGE",
+            ReviewError::BadOutput(_) => "AI_REVIEW_BAD_OUTPUT",
+            ReviewError::Cancelled => "AI_REVIEW_CANCELLED",
+            ReviewError::Backend(_) => "AI_REVIEW_BACKEND_FAILED",
+        }
+    }
+}
+
+impl fmt::Display for ReviewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReviewError::TooLarge => write!(
+                f,
+                "La revisión necesita más tokens de entrada que el tope configurado \
+                 (AI_REVIEW_TOO_LARGE). Sube el límite o revisa la PR por partes."
+            ),
+            ReviewError::BadOutput(m) => {
+                write!(
+                    f,
+                    "La respuesta del modelo no es utilizable (AI_REVIEW_BAD_OUTPUT): {m}"
+                )
+            }
+            ReviewError::Cancelled => write!(
+                f,
+                "La revisión se canceló (AI_REVIEW_CANCELLED) antes de validar ningún bloque."
+            ),
+            ReviewError::Backend(m) => {
+                write!(f, "El backend de IA falló (AI_REVIEW_BACKEND_FAILED): {m}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReviewError {}
+
+/// Opciones de la revisión (valores por defecto de §3.5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewOptions {
+    /// Tope de tokens de entrada por llamada al modelo.
+    pub max_input_tokens_per_call: u32,
+    /// Tope global de tokens de entrada de toda la revisión.
+    pub max_total_input_tokens: u32,
+    /// Nº máximo de ficheros revisados (se prioriza el código).
+    pub max_files: u32,
+    /// Incluir los hallazgos de severidad `nit` (§3.7).
+    pub include_nits: bool,
+    /// Confianza mínima de un comentario (§3.7: 0.4 por defecto).
+    pub min_confidence: f32,
+}
+
+impl Default for ReviewOptions {
+    fn default() -> Self {
+        Self {
+            max_input_tokens_per_call: 60_000,
+            max_total_input_tokens: 400_000,
+            max_files: 150,
+            include_nits: false,
+            min_confidence: 0.4,
+        }
+    }
+}
+
+/// Contexto de la revisión: los datos de la PR ya descargados (§3.4 paso 1).
+#[derive(Debug, Clone)]
+pub struct ReviewContext {
+    pub pr_id: u64,
+    pub source_commit: String,
+    pub iteration_id: Option<u64>,
+    pub title: String,
+    pub description: String,
+    pub work_items: Vec<WorkItemRef>,
+    pub files: Vec<FilePatch>,
+    pub policies: Vec<PolicyCheck>,
+    pub merge_conflicts: bool,
+    /// Idioma de la UI: en él escribe el modelo sus comentarios (decisión 5 §8.4).
+    pub locale: String,
+    /// Instrucciones del equipo (`.ariadna/review.md` de la rama destino).
+    pub custom_instructions: Option<String>,
+    /// Etiqueta del backend para el informe («cli:claude», …).
+    pub backend_label: String,
+    pub options: ReviewOptions,
+}
+
+/// Fase del pipeline (§3.9: evento `phase`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Collect,
+    Checks,
+    Review,
+    Synthesis,
+    Done,
+}
+
+/// Progreso de la revisión (§3.9). Lo implementa la capa Tauri para emitir
+/// `ai-review-progress`; los tests del crate usan un grabador.
+pub trait ReviewProgress: Send + Sync {
+    fn phase(&self, phase: Phase);
+    fn files_activity(&self, paths: &[String], done: usize, total: usize, failed: bool);
+    fn partial_comments(&self, comments: &[ReviewComment]);
+    fn tokens(&self, input: u32, output: u32);
+}
+
+/// Ejecuta la revisión completa (§3.4) y compone el informe.
+pub async fn run(
+    ctx: ReviewContext,
+    backend: &dyn LlmBackend,
+    progress: &dyn ReviewProgress,
+    cancel: &CancellationToken,
+) -> Result<ReviewReport, ReviewError> {
+    let inicio = Instant::now();
+    progress.phase(Phase::Collect);
+
+    // --- 1. Excluir sensibles/ignorados y filtrar por max_files (§3.4 paso 3) ---
+    let mut excluidos: Vec<String> = Vec::new();
+    let mut walkthroughs: HashMap<String, FileWalkthrough> = HashMap::new();
+    let mut candidatos: Vec<&FilePatch> = Vec::new();
+
+    let registrar_omitido = |walkthroughs: &mut HashMap<String, FileWalkthrough>,
+                             excluidos: &mut Vec<String>,
+                             path: &str,
+                             motivo: &str,
+                             excluir: bool| {
+        walkthroughs.insert(
+            path.to_string(),
+            FileWalkthrough {
+                path: path.to_string(),
+                walkthrough: String::new(),
+                change_kind: None,
+                status: WalkthroughStatus::Failed,
+                comments_count: 0,
+                omitted_reason: Some(motivo.to_string()),
+            },
+        );
+        if excluir && !excluidos.contains(&path.to_string()) {
+            excluidos.push(path.to_string());
+        }
+    };
+
+    for f in &ctx.files {
+        let path = f.change.path.as_str();
+        if is_sensitive_path(path) {
+            registrar_omitido(
+                &mut walkthroughs,
+                &mut excluidos,
+                path,
+                "fichero sensible: no se envía al modelo",
+                true,
+            );
+        } else if f.change.binary || f.patch.is_none() {
+            let motivo = f
+                .omitted
+                .clone()
+                .or_else(|| {
+                    f.change
+                        .binary
+                        .then(|| "binario: no se envía al modelo".to_string())
+                })
+                .unwrap_or_else(|| "sin parche: no se envía al modelo".to_string());
+            registrar_omitido(&mut walkthroughs, &mut excluidos, path, &motivo, false);
+        } else if es_ruta_ignorada(path) {
+            registrar_omitido(
+                &mut walkthroughs,
+                &mut excluidos,
+                path,
+                "ruta ignorada (lockfile, generada o de build)",
+                true,
+            );
+        } else {
+            candidatos.push(f);
+        }
+    }
+
+    // Filtrado por max_files priorizando código (§3.5, «topes globales»).
+    let max_files = ctx.options.max_files as usize;
+    if candidatos.len() > max_files {
+        let mut orden: Vec<&FilePatch> = candidatos.clone();
+        orden.sort_by(|a, b| {
+            prioridad_codigo(&b.change.path)
+                .cmp(&prioridad_codigo(&a.change.path))
+                .then_with(|| a.change.path.cmp(&b.change.path))
+        });
+        candidatos = orden.into_iter().take(max_files).collect();
+        for f in &ctx.files {
+            let path = f.change.path.as_str();
+            if !candidatos.iter().any(|c| c.change.path == path) && !walkthroughs.contains_key(path)
+            {
+                registrar_omitido(
+                    &mut walkthroughs,
+                    &mut excluidos,
+                    path,
+                    "límite de ficheros: se priorizó el código",
+                    true,
+                );
+            }
+        }
+    }
+
+    // --- 2. Numerar, medir el coste fijo y trocear (§3.4 paso 4) -----------------
+    // La lista de rutas del prompt excluye las sensibles: ni la ruta viaja.
+    let all_paths: Vec<String> = ctx
+        .files
+        .iter()
+        .map(|f| f.change.path.clone())
+        .filter(|p| !is_sensitive_path(p))
+        .collect();
+    let meta = PrMeta {
+        title: &ctx.title,
+        description: &ctx.description,
+        work_items: &ctx.work_items,
+        file_paths: &all_paths,
+        custom_instructions: ctx.custom_instructions.as_deref(),
+    };
+    let prompts = PromptBuilder::new();
+    let overhead = prompts.overhead_tokens(&meta, &ctx.locale);
+    let presupuesto = (ctx.options.max_input_tokens_per_call as usize)
+        .saturating_sub(overhead)
+        .max(64);
+    let enviados: Vec<FilePatch> = candidatos.into_iter().cloned().collect();
+    let numbered: Vec<NumberedFile> = enviados.iter().map(number_file).collect();
+    let por_ruta: HashMap<&str, &NumberedFile> =
+        numbered.iter().map(|nf| (nf.path.as_str(), nf)).collect();
+    let chunks = chunk(&enviados, presupuesto);
+
+    // Tope global de tokens de entrada (§3.5): el coste real de cada llamada es
+    // su parte fija + su bloque.
+    let total_tokens: usize = chunks.iter().map(|c| c.tokens + overhead).sum();
+    if total_tokens > ctx.options.max_total_input_tokens as usize {
+        return Err(ReviewError::TooLarge);
+    }
+
+    // --- 3. Checks deterministas (§3.4 paso 2, §3.8) -----------------------------
+    progress.phase(Phase::Checks);
+    let local = checks::local_checks(&ChecksInput {
+        description: &ctx.description,
+        merge_conflicts: ctx.merge_conflicts,
+        work_items: ctx.work_items.len(),
+        files: &ctx.files,
+    });
+
+    // --- 4. Revisar bloque a bloque (§3.4 pasos 5 y 6) ---------------------------
+    progress.phase(Phase::Review);
+    let system = prompts.system(&ctx.locale);
+    let mut comentarios: Vec<ReviewComment> = Vec::new();
+    let mut tokens_in: u64 = 0;
+    let mut tokens_out: u64 = 0;
+    let mut bloques_fallidos = 0usize;
+    let total = chunks.len();
+    let mut truncados = 0u32;
+
+    for (i, ch) in chunks.iter().enumerate() {
+        if cancel.is_cancelled() {
+            break;
+        }
+        // Rutas del bloque: cada pieza empieza por la cabecera `### ruta …` del
+        // fichero renumerado al que pertenece.
+        let mut rutas_bloque: Vec<String> = Vec::new();
+        for pieza in &ch.files {
+            if let Some(nf) = numbered.iter().find(|nf| pieza.starts_with(&nf.header)) {
+                if !rutas_bloque.contains(&nf.path) {
+                    rutas_bloque.push(nf.path.clone());
+                }
+            }
+        }
+
+        let user = prompts.chunk_user(&meta, &ch.files);
+        let raw = match llamar(backend, &user, &system).await {
+            Ok(t) => t,
+            Err(ReviewError::Cancelled) => break,
+            Err(e) => return Err(e),
+        };
+        let (tin, tout) = contar_tokens(&user, &system, &raw, &mut tokens_in, &mut tokens_out);
+        progress.tokens(tin, tout);
+
+        // Parseo con un reintento de reparación (§3.6).
+        let mut revisiones = match parse_file_review(&raw) {
+            Ok(v) => Some(v),
+            Err(e1) => {
+                let reintento = format!("{user}{}", repair_note(&e1.to_string()));
+                let raw2 = match llamar(backend, &reintento, &system).await {
+                    Ok(t) => t,
+                    Err(ReviewError::Cancelled) => break,
+                    Err(e) => return Err(e),
+                };
+                let (tin, tout) =
+                    contar_tokens(&reintento, &system, &raw2, &mut tokens_in, &mut tokens_out);
+                progress.tokens(tin, tout);
+                parse_file_review(&raw2).ok()
+            }
+        };
+
+        let mut bloque_fallido = revisiones.as_ref().map_or(true, |v| v.is_empty());
+        if bloque_fallido {
+            revisiones = None;
+        }
+        if ch.truncated {
+            truncados += 1;
+        }
+
+        let comentarios_antes = comentarios.len();
+        if let Some(revisiones) = revisiones {
+            for fr in revisiones {
+                // El fichero debe estar en este bloque (§3.7).
+                if !rutas_bloque.contains(&fr.path) {
+                    continue;
+                }
+                let Some(nf) = por_ruta.get(fr.path.as_str()).copied() else {
+                    continue;
+                };
+                let mut del_fichero: Vec<ReviewComment> = Vec::new();
+                for c in &fr.comments {
+                    let rc = anchor::anchor(&fr.path, nf, c);
+                    // Filtros de §3.7: nits y confianza.
+                    if rc.severity == Severity::Nit && !ctx.options.include_nits {
+                        continue;
+                    }
+                    if rc.confidence < ctx.options.min_confidence {
+                        continue;
+                    }
+                    // Deduplicación por (path, start_line, category) + título similar.
+                    if es_duplicado(&comentarios, &rc) {
+                        continue;
+                    }
+                    del_fichero.push(rc);
+                }
+                let comentarios_count = del_fichero.len() as u32;
+                comentarios.extend(del_fichero);
+                fusionar_walkthrough(
+                    &mut walkthroughs,
+                    FileWalkthrough {
+                        path: fr.path.clone(),
+                        walkthrough: fr.walkthrough.clone(),
+                        change_kind: fr.change_kind,
+                        status: if ch.truncated {
+                            WalkthroughStatus::Partial
+                        } else {
+                            WalkthroughStatus::Ok
+                        },
+                        comments_count: comentarios_count,
+                        omitted_reason: None,
+                    },
+                );
+                bloque_fallido = false;
+            }
+        }
+
+        // Los ficheros del bloque que no trajo el modelo quedan como fallidos.
+        for p in &rutas_bloque {
+            walkthroughs.entry(p.clone()).or_insert_with(|| fallido(p));
+        }
+        if bloque_fallido {
+            bloques_fallidos += 1;
+        }
+        progress.files_activity(&rutas_bloque, i + 1, total, bloque_fallido);
+        progress.partial_comments(&comentarios[comentarios_antes..]);
+    }
+
+    let cancelado = cancel.is_cancelled();
+
+    // §3.6: solo si fallan TODOS los bloques se devuelve error.
+    if total > 0 && bloques_fallidos == total && !cancelado {
+        return Err(ReviewError::BadOutput(
+            "todos los bloques produjeron una salida inválida tras el reintento".into(),
+        ));
+    }
+
+    // Ficheros que no llegaron a revisarse (cancelación a mitad).
+    for f in &ctx.files {
+        let path = f.change.path.as_str();
+        walkthroughs.entry(path.to_string()).or_insert_with(|| {
+            let mut w = fallido(path);
+            if cancelado {
+                w.omitted_reason = Some("revisión cancelada antes de su bloque".into());
+            }
+            w
+        });
+    }
+
+    // --- 5. Síntesis opcional (§3.4 paso 7) ---------------------------------------
+    let mut sintesis = sintesis_por_defecto(&ctx);
+    let mut parcial = cancelado || bloques_fallidos > 0;
+    if !cancelado && total > 1 {
+        progress.phase(Phase::Synthesis);
+        let lista: Vec<FileWalkthrough> = ctx
+            .files
+            .iter()
+            .filter_map(|f| walkthroughs.get(&f.change.path).cloned())
+            .collect();
+        let user = prompts.synthesis_user(&meta, &lista, &comentarios);
+        match llamar(backend, &user, &system).await {
+            Ok(raw) => {
+                let (tin, tout) =
+                    contar_tokens(&user, &system, &raw, &mut tokens_in, &mut tokens_out);
+                progress.tokens(tin, tout);
+                match parse_synthesis(&raw) {
+                    Ok(s) => sintesis = s,
+                    Err(e1) => {
+                        // Un reintento también para la síntesis (§3.6).
+                        let reintento = format!("{user}{}", repair_note(&e1.to_string()));
+                        if let Ok(raw2) = llamar(backend, &reintento, &system).await {
+                            let (tin, tout) = contar_tokens(
+                                &reintento,
+                                &system,
+                                &raw2,
+                                &mut tokens_in,
+                                &mut tokens_out,
+                            );
+                            progress.tokens(tin, tout);
+                            if let Ok(s) = parse_synthesis(&raw2) {
+                                sintesis = s;
+                            } else {
+                                parcial = true;
+                            }
+                        } else {
+                            parcial = true;
+                        }
+                    }
+                }
+            }
+            Err(ReviewError::Cancelled) => {
+                parcial = true;
+            }
+            Err(_) => parcial = true,
+        }
+    }
+
+    // --- 6. Componer el informe (§3.4 paso 8) -------------------------------------
+    progress.phase(Phase::Done);
+    let ai_critical = comentarios
+        .iter()
+        .filter(|c| c.severity == Severity::Critical)
+        .count() as u32;
+    let ai_blocking = comentarios
+        .iter()
+        .filter(|c| matches!(c.severity, Severity::Critical | Severity::Major))
+        .count() as u32;
+    let veredicto = checks::verdict(ctx.merge_conflicts, &local, &ctx.policies, ai_critical);
+    let files: Vec<FileWalkthrough> = ctx
+        .files
+        .iter()
+        .filter_map(|f| walkthroughs.get(&f.change.path).cloned())
+        .collect();
+
+    let informado = files.iter().filter(|w| w.omitted_reason.is_none()).count() as u32;
+
+    Ok(ReviewReport {
+        id: format!("pr-{}-{}", ctx.pr_id, ctx.source_commit),
+        pr_id: ctx.pr_id,
+        source_commit: ctx.source_commit.clone(),
+        iteration_id: ctx.iteration_id,
+        created_at: ahora_ms(),
+        backend: ctx.backend_label.clone(),
+        partial: parcial,
+        checks: CheckVerdict {
+            status: veredicto,
+            azure: ctx.policies.clone(),
+            builds: Vec::new(),
+            local,
+            ai_blocking,
+        },
+        synthesis: sintesis,
+        files,
+        comments: comentarios,
+        stats: ReviewStats {
+            files: informado,
+            chunks: total as u32,
+            tokens_in,
+            tokens_out,
+            duration_ms: inicio.elapsed().as_millis() as u64,
+            truncated: truncados,
+        },
+        excluded: excluidos,
+    })
+}
+
+/// Una llamada al backend con el system y el user prompt; `Cancelled` del
+/// proveedor se trata como cancelación de la revisión (no como error).
+async fn llamar(backend: &dyn LlmBackend, user: &str, system: &str) -> Result<String, ReviewError> {
+    backend
+        .complete_raw(LlmRequest {
+            prompt: user.to_string(),
+            system: Some(system.to_string()),
+            max_output_bytes: None,
+        })
+        .await
+        .map_err(|e| match e {
+            AiError::Cancelled => ReviewError::Cancelled,
+            otro => ReviewError::Backend(otro.to_string()),
+        })
+}
+
+/// Cuenta los tokens de una llamada y los acumula; devuelve los de esta llamada.
+fn contar_tokens(
+    user: &str,
+    system: &str,
+    salida: &str,
+    tokens_in: &mut u64,
+    tokens_out: &mut u64,
+) -> (u32, u32) {
+    let tin = (estimate_tokens(user) + estimate_tokens(system)) as u64;
+    let tout = estimate_tokens(salida) as u64;
+    *tokens_in += tin;
+    *tokens_out += tout;
+    (tin as u32, tout as u32)
+}
+
+/// Walkthrough fallido genérico.
+fn fallido(path: &str) -> FileWalkthrough {
+    FileWalkthrough {
+        path: path.to_string(),
+        walkthrough: String::new(),
+        change_kind: None,
+        status: WalkthroughStatus::Failed,
+        comments_count: 0,
+        omitted_reason: Some("el modelo no devolvió una revisión válida de este fichero".into()),
+    }
+}
+
+/// Fusiona el walkthrough de un fichero partido en varios bloques: suma los
+/// comentarios y se queda con el peor estado.
+fn fusionar_walkthrough(map: &mut HashMap<String, FileWalkthrough>, nuevo: FileWalkthrough) {
+    match map.remove(&nuevo.path) {
+        None => {
+            map.insert(nuevo.path.clone(), nuevo);
+        }
+        Some(previo) => {
+            let status = match (previo.status, nuevo.status) {
+                (WalkthroughStatus::Failed, s) | (s, WalkthroughStatus::Failed) => s,
+                (WalkthroughStatus::Partial, _) | (_, WalkthroughStatus::Partial) => {
+                    WalkthroughStatus::Partial
+                }
+                (WalkthroughStatus::Ok, WalkthroughStatus::Ok) => WalkthroughStatus::Ok,
+            };
+            let walkthrough = if previo.walkthrough.is_empty() {
+                nuevo.walkthrough
+            } else {
+                previo.walkthrough
+            };
+            map.insert(
+                nuevo.path.clone(),
+                FileWalkthrough {
+                    path: nuevo.path,
+                    walkthrough,
+                    change_kind: nuevo.change_kind.or(previo.change_kind),
+                    status,
+                    comments_count: previo.comments_count + nuevo.comments_count,
+                    omitted_reason: None,
+                },
+            );
+        }
+    }
+}
+
+/// Síntesis de reserva cuando no hay llamada de síntesis (contexto en un solo
+/// bloque, §3.4 paso 7) o esta falló.
+fn sintesis_por_defecto(ctx: &ReviewContext) -> Synthesis {
+    Synthesis {
+        summary: format!("{} ({} ficheros cambiados)", ctx.title, ctx.files.len()),
+        risk_level: crate::model::RiskLevel::Low,
+        intent_matches: crate::model::IntentMatch::Unknown,
+        intent_notes: String::new(),
+        walkthrough_groups: Vec::new(),
+        missing_tests: Vec::new(),
+        highlights: Vec::new(),
+    }
+}
+
+/// Deduplicación (§3.4 paso 6): misma `(path, start_line, category)` y títulos
+/// similares (Jaccard ≥ 0,6 sobre palabras normalizadas).
+fn es_duplicado(existentes: &[ReviewComment], nuevo: &ReviewComment) -> bool {
+    existentes.iter().any(|c| {
+        c.path == nuevo.path
+            && c.start_line == nuevo.start_line
+            && c.category == nuevo.category
+            && titulos_similares(&c.title, &nuevo.title)
+    })
+}
+
+/// Similitud de títulos: Jaccard de las palabras (minúsculas, alfanuméricas).
+fn titulos_similares(a: &str, b: &str) -> bool {
+    let palabras = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let (wa, wb) = (palabras(a), palabras(b));
+    if wa.is_empty() && wb.is_empty() {
+        return true;
+    }
+    let comunes = wa.iter().filter(|w| wb.contains(w)).count();
+    let union = wa.len() + wb.len() - comunes;
+    union > 0 && comunes as f64 / union as f64 >= 0.6
+}
+
+/// Prioridad de revisión de una ruta: el código primero, luego el resto (§3.5).
+fn prioridad_codigo(path: &str) -> u8 {
+    let p = path.to_ascii_lowercase();
+    let base = p.rsplit('/').next().unwrap_or(&p);
+    let es_codigo = [
+        ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".cs", ".go", ".java", ".c", ".h",
+        ".cpp", ".hpp", ".kt", ".swift", ".sql", ".svelte", ".vue",
+    ]
+    .iter()
+    .any(|e| base.ends_with(e));
+    let es_doc = base.ends_with(".md") || base.ends_with(".txt") || base.ends_with(".rst");
+    let es_config = base.starts_with('.')
+        || base.contains(".config.")
+        || base.ends_with(".json")
+        || base.ends_with(".toml")
+        || base.ends_with(".yml")
+        || base.ends_with(".yaml");
+    if es_codigo {
+        2
+    } else if es_doc || es_config {
+        0
+    } else {
+        1
+    }
+}
+
+/// Rutas ignoradas por defecto (§3.4 paso 3): lockfiles, minificados, build,
+/// generados de designer y snapshots.
+fn es_ruta_ignorada(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    let base = p.rsplit('/').next().unwrap_or(&p);
+    let lockfiles = [
+        "cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "go.sum",
+        "composer.lock",
+        "gemfile.lock",
+        "pipfile.lock",
+        "packages.lock.json",
+    ];
+    lockfiles.contains(&base)
+        || base.ends_with(".lock")
+        || base.ends_with(".min.js")
+        || base.ends_with(".min.css")
+        || base.ends_with(".g.cs")
+        || base.ends_with(".designer.cs")
+        || base.ends_with(".g.i.cs")
+        || base.ends_with(".snap")
+        || p.starts_with("dist/")
+        || p.contains("/dist/")
+        || p.starts_with("target/")
+        || p.contains("/target/")
+        || p.starts_with("out/")
+        || p.contains("/out/")
+        || p.starts_with("build/")
+        || p.contains("/build/")
+}
+
+/// Epoch Unix en milisegundos.
+fn ahora_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use crate::model::CheckVerdictStatus;
+    use ariadna_hosting::{FileStatus, PrFileChange};
+
+    // --- utilidades ------------------------------------------------------------
+
+    fn fichero(path: &str, patch: &str) -> FilePatch {
+        FilePatch {
+            change: PrFileChange {
+                path: path.to_string(),
+                old_path: None,
+                status: FileStatus::Modified,
+                additions: None,
+                deletions: None,
+                binary: false,
+            },
+            patch: Some(patch.to_string()),
+            omitted: None,
+        }
+    }
+
+    /// Fichero `src/fXX.rs` con una línea añadida larga (para forzar varios
+    /// bloques con presupuestos pequeños).
+    fn grande(i: usize, longitud: usize) -> FilePatch {
+        let contenido = format!("let dato_{i} = \"{}\";", "x".repeat(longitud));
+        fichero(
+            &format!("src/f{i:02}.rs"),
+            &format!(
+                "--- a/src/f{i:02}.rs\n+++ b/src/f{i:02}.rs\n@@ -1 +1 @@\n-vieja\n+{contenido}\n"
+            ),
+        )
+    }
+
+    fn contexto(files: Vec<FilePatch>, opciones: ReviewOptions) -> ReviewContext {
+        ReviewContext {
+            pr_id: 42,
+            source_commit: "abc123deadbeef".into(),
+            iteration_id: Some(3),
+            title: "Añade el módulo X".into(),
+            description: "Una descripción suficientemente larga de la pull request de prueba."
+                .into(),
+            work_items: vec![WorkItemRef {
+                id: 7,
+                url: None,
+                title: Some("Tarea 7".into()),
+                state: None,
+                work_item_type: Some("Task".into()),
+                description: None,
+                acceptance_criteria: None,
+            }],
+            files,
+            policies: vec![],
+            merge_conflicts: false,
+            locale: "es".into(),
+            custom_instructions: Some("Cuida los unwraps.".into()),
+            backend_label: "fake:test".into(),
+            options: opciones,
+        }
+    }
+
+    /// JSON de `file-review` válido para las rutas `### ` que aparecen en el
+    /// prompt, con un comentario anclado en la línea 1 (añadida).
+    fn json_desde_prompt(prompt: &str) -> String {
+        let rutas: Vec<&str> = prompt
+            .lines()
+            .filter_map(|l| l.strip_prefix("### "))
+            .map(|l| l.split(" (").next().unwrap_or(l))
+            .collect();
+        let files: Vec<String> = rutas
+            .iter()
+            .map(|p| {
+                format!(
+                    r#"{{"path":"{p}","walkthrough":"cambia {p}","changeKind":"feature","comments":[{{"side":"new","startLine":1,"endLine":1,"category":"bug","severity":"major","title":"problema en {p}","body":"detalle del problema","confidence":0.9}}]}}"#
+                )
+            })
+            .collect();
+        format!(r#"{{"schemaVersion":1,"files":[{}]}}"#, files.join(","))
+    }
+
+    /// Backend falso: registra los prompts, puede fallar las N primeras llamadas
+    /// y puede cancelar el token tras la llamada K.
+    struct FakeBackend {
+        llamadas: AtomicUsize,
+        prompts: Mutex<Vec<String>>,
+        /// Las primeras N llamadas devuelven basura (y consumen reintento).
+        fallar_primeras: usize,
+        /// Cancelar el token al terminar la llamada K.
+        cancelar_en: Option<usize>,
+        cancel: CancellationToken,
+    }
+
+    impl FakeBackend {
+        fn nuevo(cancel: &CancellationToken) -> Self {
+            Self {
+                llamadas: AtomicUsize::new(0),
+                prompts: Mutex::new(Vec::new()),
+                fallar_primeras: 0,
+                cancelar_en: None,
+                cancel: cancel.clone(),
+            }
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().expect("prompts").clone()
+        }
+    }
+
+    #[async_trait]
+    impl LlmBackend for FakeBackend {
+        async fn complete_raw(&self, req: LlmRequest) -> Result<String, AiError> {
+            let n = self.llamadas.fetch_add(1, Ordering::SeqCst) + 1;
+            self.prompts
+                .lock()
+                .expect("prompts")
+                .push(req.prompt.clone());
+            if let Some(k) = self.cancelar_en {
+                if n == k {
+                    self.cancel.cancel();
+                }
+            }
+            if n <= self.fallar_primeras {
+                return Ok("esto desde luego no es JSON valido".into());
+            }
+            Ok(json_desde_prompt(&req.prompt))
+        }
+    }
+
+    /// Grabador de progreso.
+    #[derive(Default)]
+    struct Registro {
+        fases: Mutex<Vec<Phase>>,
+        bloques: Mutex<Vec<(usize, usize, bool)>>,
+        parciales: Mutex<usize>,
+        tokens: Mutex<Vec<(u32, u32)>>,
+    }
+
+    impl ReviewProgress for Registro {
+        fn phase(&self, phase: Phase) {
+            self.fases.lock().expect("fases").push(phase);
+        }
+        fn files_activity(&self, _paths: &[String], done: usize, total: usize, failed: bool) {
+            self.bloques
+                .lock()
+                .expect("bloques")
+                .push((done, total, failed));
+        }
+        fn partial_comments(&self, comments: &[ReviewComment]) {
+            *self.parciales.lock().expect("parciales") += comments.len();
+        }
+        fn tokens(&self, input: u32, output: u32) {
+            self.tokens.lock().expect("tokens").push((input, output));
+        }
+    }
+
+    fn sin_politicas() -> CancellationToken {
+        CancellationToken::new()
+    }
+
+    // --- tests -----------------------------------------------------------------
+
+    #[tokio::test]
+    async fn doce_ficheros_producen_walkthroughs_y_comentarios_anclados() {
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 20)).collect();
+        let ctx = contexto(files, ReviewOptions::default());
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+
+        assert!(!informe.partial);
+        assert_eq!(informe.files.len(), 12, "walkthrough de los 12 ficheros");
+        assert!(informe
+            .files
+            .iter()
+            .all(|w| w.status == WalkthroughStatus::Ok));
+        assert_eq!(informe.comments.len(), 12);
+        for c in &informe.comments {
+            let a = c.anchor.as_ref().expect("anclado");
+            assert_eq!(a.line, 1);
+            assert_eq!(a.side, ariadna_hosting::DiffSide::New);
+            assert!(!c.on_context);
+            assert_eq!(c.id.len(), 16);
+        }
+        assert!(informe.stats.files == 12);
+        assert!(informe.stats.chunks >= 1);
+        assert!(informe.stats.tokens_in > 0 && informe.stats.tokens_out > 0);
+        assert!(informe.excluded.is_empty());
+        // Progreso: fases en orden y al menos un bloque reportado.
+        let fases = registro.fases.lock().expect("fases");
+        assert_eq!(fases.first(), Some(&Phase::Collect));
+        assert_eq!(fases.last(), Some(&Phase::Done));
+        assert!(!registro.bloques.lock().expect("bloques").is_empty());
+        assert!(
+            *registro.parciales.lock().expect("parciales") >= 12,
+            "los comentarios parciales se reportan"
+        );
+        assert!(!registro.tokens.lock().expect("tokens").is_empty());
+    }
+
+    #[tokio::test]
+    async fn un_comentario_con_linea_fuera_del_diff_sale_sin_ancla() {
+        // Un solo fichero; el backend responde con un comentario en la línea 999.
+        struct FueraDeRango;
+        #[async_trait]
+        impl LlmBackend for FueraDeRango {
+            async fn complete_raw(&self, _req: LlmRequest) -> Result<String, AiError> {
+                Ok(r#"{"schemaVersion":1,"files":[{"path":"src/f00.rs","walkthrough":"cambia","changeKind":"fix","comments":[{"side":"new","startLine":999,"endLine":999,"category":"bug","severity":"major","title":"linea inventada","body":"el modelo se fue","confidence":0.9}]}]}"#.into())
+            }
+        }
+
+        let files = vec![grande(0, 20)];
+        let ctx = contexto(files, ReviewOptions::default());
+        let cancel = sin_politicas();
+        let registro = Registro::default();
+        let backend = FueraDeRango;
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+        assert_eq!(informe.comments.len(), 1);
+        let c = &informe.comments[0];
+        assert!(c.anchor.is_none(), "comentario de fichero");
+        assert!(!c.on_context);
+        // §3.7: la confianza se reduce a la mitad (0,9 → 0,45) y sigue por
+        // encima del mínimo 0,4.
+        assert!((c.confidence - 0.45).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn el_env_no_se_envia_al_modelo_y_aparece_como_critical_local() {
+        let secreto = "AKIAABCDEFGHIJKLMNOP";
+        let files = vec![
+            fichero(
+                ".env",
+                &format!("--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-old\n+API_KEY={secreto}\n"),
+            ),
+            grande(0, 20),
+        ];
+        let ctx = contexto(files, ReviewOptions::default());
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+
+        // El .env no viaja al modelo: no aparece en ningún prompt.
+        let prompts = backend.prompts();
+        assert!(!prompts.is_empty());
+        for p in &prompts {
+            assert!(!p.contains(".env"), "el .env llegó al modelo");
+            assert!(!p.contains(secreto), "el secreto llegó al modelo");
+        }
+        // Y queda registrado como excluido y como hallazgo critical local.
+        assert!(informe.excluded.contains(&".env".to_string()));
+        let env = informe
+            .files
+            .iter()
+            .find(|w| w.path == ".env")
+            .expect("walkthrough del .env");
+        assert_eq!(env.status, WalkthroughStatus::Failed);
+        assert!(env.omitted_reason.is_some());
+        let checks: Vec<&str> = informe.checks.local.iter().map(|c| c.id.as_str()).collect();
+        assert!(checks.contains(&"sensitive-file"), "{checks:?}");
+        assert_eq!(
+            informe
+                .checks
+                .local
+                .iter()
+                .find(|c| c.id == "sensitive-file")
+                .expect("check")
+                .severity,
+            Severity::Critical
+        );
+        assert_eq!(informe.checks.status, CheckVerdictStatus::Fail);
+        // El único fichero revisado es el de código.
+        assert_eq!(informe.stats.files, 1);
+        assert_eq!(informe.comments.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelar_a_mitad_devuelve_informe_parcial_con_lo_validado() {
+        // Presupuesto pequeño: varios bloques; el backend cancela tras la
+        // primera llamada, que ya devuelve JSON válido.
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let mut backend = FakeBackend::nuevo(&cancel);
+        backend.cancelar_en = Some(1);
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe parcial");
+
+        assert!(informe.partial, "el informe debe marcarse como parcial");
+        // Se validó al menos el primer bloque (su fichero quedó Ok).
+        assert!(
+            informe
+                .files
+                .iter()
+                .any(|w| w.status == WalkthroughStatus::Ok),
+            "algún fichero revisado antes de cancelar"
+        );
+        // Los ficheros posteriores quedan como fallidos por cancelación.
+        assert!(informe.files.iter().any(|w| w
+            .omitted_reason
+            .as_deref()
+            .is_some_and(|m| m.contains("cancelada"))));
+        // Y no hay error: solo el informe parcial.
+    }
+
+    #[tokio::test]
+    async fn bloques_con_json_invalido_quedan_como_failed_y_el_resto_sigue() {
+        // Presupuesto pequeño → varios bloques; las dos primeras llamadas
+        // (bloque 1 + su reintento) devuelven basura: ese bloque falla y el
+        // resto se revisa con normalidad.
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let mut backend = FakeBackend::nuevo(&cancel);
+        backend.fallar_primeras = 2;
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+
+        assert!(informe.partial, "un bloque fallido marca el parcial");
+        assert_eq!(informe.files.len(), 12);
+        let fallidos = informe
+            .files
+            .iter()
+            .filter(|w| w.status == WalkthroughStatus::Failed)
+            .count();
+        assert!(fallidos > 0, "el primer bloque queda como Failed");
+        let ok = informe
+            .files
+            .iter()
+            .filter(|w| w.status == WalkthroughStatus::Ok)
+            .count();
+        assert!(ok > 0, "el resto de bloques sigue");
+        assert_eq!(informe.comments.len(), ok, "un comentario por fichero Ok");
+        // El reintento consumió una llamada extra con la nota de reparación.
+        let prompts = backend.prompts();
+        assert!(
+            prompts.len() >= 3,
+            "bloque 1 + reintento + resto: {} llamadas",
+            prompts.len()
+        );
+        assert!(prompts[1].contains("REJECTED"), "la segunda llamada repara");
+        // El bloque fallido se reporta como tal.
+        assert!(registro
+            .bloques
+            .lock()
+            .expect("bloques")
+            .iter()
+            .any(|(_, _, failed)| *failed));
+    }
+
+    #[tokio::test]
+    async fn si_fallan_todos_los_bloques_se_devuelve_error() {
+        let files: Vec<FilePatch> = (0..3).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 1_200,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let mut backend = FakeBackend::nuevo(&cancel);
+        backend.fallar_primeras = 100; // todo basura
+        let registro = Registro::default();
+
+        let err = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect_err("todos los bloques fallidos");
+        assert!(matches!(err, ReviewError::BadOutput(_)));
+        assert_eq!(err.code(), "AI_REVIEW_BAD_OUTPUT");
+    }
+
+    #[tokio::test]
+    async fn superar_el_tope_global_de_tokens_da_too_large() {
+        let files: Vec<FilePatch> = (0..5).map(|i| grande(i, 200)).collect();
+        let opciones = ReviewOptions {
+            max_total_input_tokens: 10,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+
+        let err = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect_err("demasiado grande");
+        assert_eq!(err, ReviewError::TooLarge);
+        assert_eq!(err.code(), "AI_REVIEW_TOO_LARGE");
+        // Nada viajó al modelo.
+        assert!(backend.prompts().is_empty());
+    }
+
+    #[tokio::test]
+    async fn el_max_filos_prioriza_codigo_y_rellena_walkthroughs() {
+        // 4 ficheros: 2 de código y 2 de docs; max_files = 2 → se quedan los de
+        // código y los de docs quedan omitidos.
+        let files = vec![
+            fichero("docs/README.md", "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"),
+            fichero("docs/CAMBIOS.md", "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"),
+            grande(0, 20),
+            grande(1, 20),
+        ];
+        let opciones = ReviewOptions {
+            max_files: 2,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+        assert_eq!(informe.stats.files, 2, "solo se revisan los de código");
+        assert_eq!(informe.comments.len(), 2);
+        for doc in ["docs/README.md", "docs/CAMBIOS.md"] {
+            assert!(
+                informe.excluded.contains(&doc.to_string()),
+                "{doc} excluido"
+            );
+            let w = informe
+                .files
+                .iter()
+                .find(|w| w.path == doc)
+                .expect("walkthrough");
+            assert_eq!(w.status, WalkthroughStatus::Failed);
+            assert!(w
+                .omitted_reason
+                .as_deref()
+                .is_some_and(|m| m.contains("priorizó")));
+        }
+        // Ningún prompt lleva los docs.
+        assert!(backend.prompts().iter().all(|p| !p.contains("### docs/")));
+    }
+
+    #[tokio::test]
+    async fn los_lockfiles_y_generados_se_ignoran() {
+        let files = vec![
+            fichero("Cargo.lock", "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"),
+            fichero("web/app.min.js", "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"),
+            fichero("ui/Form.Designer.cs", "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n"),
+            fichero("img/logo.png", ""), // sin parche: binario
+            grande(0, 20),
+        ];
+        let mut files = files;
+        files[3].patch = None;
+        files[3].change.binary = true;
+        let ctx = contexto(files, ReviewOptions::default());
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+        for ruta in ["Cargo.lock", "web/app.min.js", "ui/Form.Designer.cs"] {
+            assert!(informe.excluded.contains(&ruta.to_string()), "{ruta}");
+        }
+        assert_eq!(informe.stats.files, 1, "solo el .rs");
+        assert!(backend.prompts().iter().all(|p| {
+            !p.contains("### Cargo.lock")
+                && !p.contains("### web/app.min.js")
+                && !p.contains("### ui/Form.Designer.cs")
+        }));
+        // El binario queda omitido pero no «excluido por sensible».
+        let logo = informe
+            .files
+            .iter()
+            .find(|w| w.path == "img/logo.png")
+            .expect("logo");
+        assert_eq!(logo.status, WalkthroughStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn la_sintesis_se_pide_solo_si_hubo_varios_bloques() {
+        // Con varios bloques hay llamada extra de síntesis.
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+        let prompts = backend.prompts();
+        assert!(
+            prompts.iter().any(|p| p.contains("AriadnaReviewSynthesis")),
+            "hay llamada de síntesis"
+        );
+        assert!(informe.stats.chunks > 1);
+        // La síntesis del backend falso no es JSON de síntesis: cae en la de
+        // reserva y el informe queda parcial.
+        assert!(informe.partial);
+
+        // Con un solo bloque no hay llamada de síntesis (§3.4 paso 7).
+        let files1: Vec<FilePatch> = (0..2).map(|i| grande(i, 20)).collect();
+        let ctx1 = contexto(files1, ReviewOptions::default());
+        let cancel1 = sin_politicas();
+        let backend1 = FakeBackend::nuevo(&cancel1);
+        let registro1 = Registro::default();
+        let informe1 = run(ctx1, &backend1, &registro1, &cancel1)
+            .await
+            .expect("informe");
+        assert!(backend1
+            .prompts()
+            .iter()
+            .all(|p| !p.contains("AriadnaReviewSynthesis")));
+        assert!(!informe1.partial);
+        assert!(informe1.synthesis.summary.contains("Añade el módulo X"));
+    }
+
+    #[tokio::test]
+    async fn los_comentarios_duplicados_entre_bloques_se_deduplican() {
+        // El mismo fichero en dos bloques (partido por hunks) devuelve el mismo
+        // comentario dos veces: debe quedar uno.
+        let mut parche = String::from("--- a/src/grande.rs\n+++ b/src/grande.rs\n");
+        for base in [1u32, 1000] {
+            parche.push_str(&format!("@@ -{base},30 +{base},30 @@\n"));
+            for k in 0..30 {
+                parche.push_str(&format!("+linea-{base}-{k}\n"));
+            }
+        }
+        let ctx = contexto(
+            vec![fichero("src/grande.rs", &parche)],
+            ReviewOptions {
+                max_input_tokens_per_call: 900,
+                ..ReviewOptions::default()
+            },
+        );
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+        // Cada bloque comenta la línea 1 del fichero con el mismo título.
+        assert!(informe.stats.chunks >= 2, "esperaba varios bloques");
+        let del_fichero: Vec<&ReviewComment> = informe
+            .comments
+            .iter()
+            .filter(|c| c.path == "src/grande.rs")
+            .collect();
+        assert_eq!(
+            del_fichero.len(),
+            1,
+            "el duplicado se elimina: {:?}",
+            del_fichero
+        );
+    }
+
+    #[test]
+    fn los_titulos_similares_se_detectan() {
+        assert!(titulos_similares(
+            "Posible unwrap en el parser",
+            "posible UNWRAP en el parser!"
+        ));
+        assert!(!titulos_similares(
+            "Posible unwrap en el parser",
+            "Falta manejar el error de red"
+        ));
+        assert!(titulos_similares("", "  "));
+    }
+
+    #[test]
+    fn el_error_muestra_mensaje_en_espanol_y_codigo() {
+        assert!(ReviewError::TooLarge.to_string().contains("tope"));
+        assert_eq!(ReviewError::TooLarge.code(), "AI_REVIEW_TOO_LARGE");
+        assert!(ReviewError::Backend("boom".into())
+            .to_string()
+            .contains("backend de IA falló"));
+        assert_eq!(
+            ReviewError::BadOutput("x".into()).code(),
+            "AI_REVIEW_BAD_OUTPUT"
+        );
+        assert_eq!(ReviewError::Cancelled.code(), "AI_REVIEW_CANCELLED");
+    }
+}

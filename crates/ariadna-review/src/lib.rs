@@ -19,15 +19,24 @@
 //! - [`tokens`]: estimación de tokens (heurística bytes/3,5).
 //! - [`numbered`]: parche unificado → formato con números de línea `N`/`O`.
 //! - [`chunk`]: empaquetado por fichero en bloques con presupuesto.
-//!
-//! Parte 2 (pendiente de otro cambio sobre este código): prompts, parseo y
-//! validación de la respuesta, anclas, checks deterministas y pipeline.
+//! - [`prompts`]: prompts de revisión con bloque no fiable y nonce.
+//! - [`parse`]: deserialización estricta de la respuesta del modelo.
+//! - [`anchor`]: validación de anclas contra los hunks reales.
+//! - [`checks`]: checks deterministas y regla de veredicto.
+//! - [`pipeline`]: orquestación completa ([`pipeline::run`]).
 
+pub mod anchor;
+pub mod checks;
 pub mod chunk;
 pub mod model;
 pub mod numbered;
+pub mod parse;
+pub mod pipeline;
+pub mod prompts;
 pub mod tokens;
 
+pub use anchor::anchor;
+pub use checks::{local_checks, verdict, ChecksInput};
 pub use chunk::Chunk;
 pub use model::{
     BuildInfo, Category, ChangeKind, CheckVerdict, CheckVerdictStatus, FileWalkthrough,
@@ -35,6 +44,9 @@ pub use model::{
     Severity, Suggestion, Synthesis, WalkthroughGroup, WalkthroughStatus,
 };
 pub use numbered::{NumberedFile, NumberedHunk};
+pub use parse::{parse_file_review, parse_synthesis, FileReview, ParsedComment};
+pub use pipeline::{run, Phase, ReviewContext, ReviewError, ReviewOptions, ReviewProgress};
+pub use prompts::{PrMeta, PromptBuilder};
 pub use tokens::estimate_tokens;
 
 /// Esquema JSON de salida estructurada (§3.6 del plan).
