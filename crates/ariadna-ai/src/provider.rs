@@ -101,6 +101,14 @@ pub trait AiProvider: Send + Sync {
             "este proveedor no sabe describir pull requests".into(),
         ))
     }
+    /// Respuesta en texto plano a un prompt ya construido por el llamador (revisión de
+    /// PRs, §3.1 del plan). El prompt viaja por stdin como el resto. Por defecto no
+    /// está soportado.
+    async fn complete_raw(&self, _ctx: &CallContext, _prompt: &str) -> Result<String, AiError> {
+        Err(AiError::Io(
+            "este proveedor no acepta prompts directos".into(),
+        ))
+    }
     /// Cuenta activa según el propio CLI (RF-IA12), con el directorio de configuración del
     /// perfil. Por defecto «no disponible».
     async fn account(&self, _config_dir: Option<&Path>) -> AccountInfo {
@@ -429,6 +437,21 @@ impl AiProvider for CliProvider {
                 ),
             },
         }
+    }
+
+    /// Respuesta en texto plano a un prompt ya construido (revisión de PRs). Reutiliza
+    /// [`CliProvider::complete`]: mismos argumentos, prompt por stdin, sandbox y
+    /// cancelación. El llamador ya filtró y redactó el contexto, así que el prompt
+    /// entero cuenta como contexto para la política de tamaño.
+    async fn complete_raw(&self, ctx: &CallContext, prompt: &str) -> Result<String, AiError> {
+        let preview = PromptPreview {
+            text: prompt.to_string(),
+            context_bytes: prompt.len(),
+            excluded_files: Vec::new(),
+            redactions: 0,
+        };
+        let reply = self.complete(ctx, &preview).await?;
+        Ok(reply.text)
     }
 
     async fn suggest_commit_message(
