@@ -14,4 +14,9 @@ paths = [
 ]
 regexes = [
     '''es\.javiermartinez\.ariadna''',
+    # Cadenas de ejemplo de los tests de "un .env no se envía al modelo": parecen credenciales
+    # (AKIA…) pero son ficticias. Se permiten por su texto exacto, no por fichero, para no cegar
+    # el escaneo de `crates/ariadna-review/src/pipeline.rs` ni del resto de tests.
+    '''AKIA_NUNCA_DEBE_SALIR_0123456789''',
+    '''AKIAABCDEFGHIJKLMNOP''',
 ]
