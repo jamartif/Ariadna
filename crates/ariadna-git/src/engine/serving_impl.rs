@@ -180,7 +180,8 @@ impl GitServing for GitCliEngine {
         skip: usize,
         limit: usize,
     ) -> GitResult<Vec<Commit>> {
-        self.log_page_ref(repo, rev, skip, limit).await
+        // Reenvía al método inherente del mismo nombre (el que tiene la lógica).
+        self.log_ref_page(repo, rev, skip, limit).await
     }
 
     async fn search_all_log(

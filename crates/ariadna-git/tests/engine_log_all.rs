@@ -387,8 +387,9 @@ async fn el_panel_lista_exactamente_las_mismas_referencias_que_git() {
     assert!(!head_shas.contains(&wt_head.as_str()));
 }
 
-/// `log_page_ref`: el historial de una rama (local o remota) sin hacer checkout, y un error claro
-/// con una referencia que no existe (la interfaz no se puede quedar cargando).
+/// `log_ref_page`: el historial de una rama (local o remota) sin hacer checkout, y un error claro
+/// con una referencia que no existe (la interfaz no se puede quedar cargando). Incluye argumentos
+/// que git interpretaría como opciones o rangos: tienen que rechazarse **antes** de ejecutar git.
 #[tokio::test]
 async fn el_historial_por_referencia_no_toca_head_y_falla_claro_con_una_inexistente() {
     let t = TestRepo::with_initial_commit();
@@ -410,24 +411,54 @@ async fn el_historial_por_referencia_no_toca_head_y_falla_claro_con_una_inexiste
         "HEAD no ve el commit de la otra rama"
     );
 
-    let local = engine.log_page_ref(&repo, "otra", 0, 10).await.unwrap();
+    let local = engine.log_ref_page(&repo, "otra", 0, 10).await.unwrap();
     assert_eq!(local.first().map(|c| c.sha.as_str()), Some(punta.as_str()));
     assert!(local.iter().any(|c| c.sha == base));
     let remota = engine
-        .log_page_ref(&repo, "origin/otra", 0, 10)
+        .log_ref_page(&repo, "origin/otra", 0, 10)
         .await
         .unwrap();
     assert_eq!(remota.first().map(|c| c.sha.as_str()), Some(punta.as_str()));
     // Paginar con `skip` salta commits.
-    let tras = engine.log_page_ref(&repo, "otra", 1, 10).await.unwrap();
+    let tras = engine.log_ref_page(&repo, "otra", 1, 10).await.unwrap();
     assert_eq!(tras.first().map(|c| c.sha.as_str()), Some(base.as_str()));
 
     assert!(engine
-        .log_page_ref(&repo, "no-existe", 0, 10)
+        .log_ref_page(&repo, "no-existe", 0, 10)
         .await
         .is_err());
+
+    // Una referencia que parece una opción de git no puede llegar a `git log`. Se comprueba con una
+    // ruta **temporal de verdad** (no `/tmp/x`, que no existe en Windows) y se exige que git no haya
+    // escrito el archivo: sin esa comprobación, el test pasaba aunque la validación fallara por otro
+    // motivo.
+    let dir = tempfile::tempdir().unwrap();
+    let salida = dir.path().join("no-debe-existir.txt");
+    let inyeccion = format!("--output={}", salida.to_str().unwrap());
+    assert!(
+        engine.log_ref_page(&repo, &inyeccion, 0, 10).await.is_err(),
+        "una opción de git se rechaza"
+    );
+    assert!(
+        !salida.exists(),
+        "git no debe escribir el archivo de --output"
+    );
+
+    // `-` (stdin) y un rango (`HEAD..otra`) tampoco son nombres de referencia.
+    assert!(engine.log_ref_page(&repo, "-", 0, 10).await.is_err());
     assert!(engine
-        .log_page_ref(&repo, "--output=/tmp/x", 0, 10)
+        .log_ref_page(&repo, "HEAD..otra", 0, 10)
         .await
         .is_err());
+    // Un salto de línea en la «referencia» es una inyección de argumentos disfrazada.
+    let salida2 = dir.path().join("no-debe-existir-2.txt");
+    let inyeccion2 = format!("otra\n--output={}", salida2.to_str().unwrap());
+    assert!(engine
+        .log_ref_page(&repo, &inyeccion2, 0, 10)
+        .await
+        .is_err());
+    assert!(
+        !salida2.exists(),
+        "el salto de línea no debe colar la opción"
+    );
 }

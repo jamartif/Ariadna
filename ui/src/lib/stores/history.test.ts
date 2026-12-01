@@ -18,6 +18,25 @@ async function loadedTab(id: string) {
 }
 
 describe('HistoryController · rama pinchada', () => {
+  it('pinchar A y luego B con una carga en curso: se queda la punta de B', async () => {
+    const { tab, api } = await loadedTab('tab-gigante');
+    const h = new HistoryController(tab, 500);
+    h.setScope('all');
+    await waitFor(() => !h.loading && h.commits.length > 0);
+    // Dos puntas que aún no están cargadas: para llegar a ellas hay que paginar, y la segunda
+    // pulsación llega mientras la primera está paginando.
+    const profundo = await api.logPage(tab.id, 500, 5, null, null, 'all');
+    const a = profundo[0]!;
+    const b = profundo[1]!;
+    const primera = h.focusBranch('rama-a', a.sha);
+    const segunda = h.focusBranch('rama-b', b.sha);
+    await Promise.all([primera, segunda]);
+    // Solo la última pulsación manda: ni la selección ni el desplazamiento se quedan en A.
+    expect(h.ref).toBe('rama-b');
+    expect(h.selected?.sha).toBe(b.sha);
+    expect(h.reveal?.sha).toBe(b.sha);
+  });
+
   it('en «Rama actual» pide el historial de esa rama; en el grafo completo selecciona su punta', async () => {
     const { tab, api } = await loadedTab('tab-gigante');
     const h = new HistoryController(tab, 50);

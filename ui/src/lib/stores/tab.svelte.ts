@@ -78,6 +78,11 @@ export class TabState {
   selected = $state.raw<Selection | null>(null);
   showIgnored = $state(false);
   private ignoredSeq = 0;
+  /**
+   * El interruptor de ignorados se quedó sin aplicar (todos los reintentos vinieron `null`): el
+   * próximo refresco normal vuelve a pedir los ignorados para que no quede «activado» sin efecto.
+   */
+  private ignoredDirty = false;
   filter = $state('');
   /** Claves `sección:ruta` con una operación en curso hasta el próximo snapshot. */
   pending = $state.raw<ReadonlySet<string>>(new Set());
@@ -413,24 +418,47 @@ export class TabState {
     // Pulsaciones seguidas: solo vale la respuesta de la última (pueden llegar desordenadas).
     const seq = ++this.ignoredSeq;
     try {
-      let s = await this.api.refresh(this.id, on);
-      // `null` = refresco omitido (había otro en curso o una mutación): se repite una vez, o los
-      // ignorados no aparecerían hasta el siguiente refresco.
-      if (!s && seq === this.ignoredSeq) {
-        await new Promise((r) => setTimeout(r, 250));
-        if (seq === this.ignoredSeq) s = await this.api.refresh(this.id, on);
+      // `null` = refresco omitido (había otro en curso o una mutación): es transitorio, así que se
+      // reintenta hasta tres veces con espera creciente. Antes se reintentaba una sola vez y, si esa
+      // también venía `null`, el interruptor se quedaba «activado» sin aplicar nada.
+      let s = null;
+      for (let intento = 0; intento < 3 && !s; intento++) {
+        if (intento > 0) {
+          await new Promise((r) => setTimeout(r, 250 * 2 ** (intento - 1)));
+          if (seq !== this.ignoredSeq) return;
+        }
+        s = await this.api.refresh(this.id, on);
       }
-      if (seq === this.ignoredSeq && s) this.applySnapshot(s);
+      if (seq !== this.ignoredSeq) return;
+      if (s) {
+        this.applySnapshot(s);
+        this.ignoredDirty = false;
+      } else {
+        // Sigue sin aplicarse: el próximo refresco normal vuelve a pedir los ignorados.
+        this.ignoredDirty = true;
+      }
     } catch (e) {
-      if (seq === this.ignoredSeq) this.showIgnored = before;
-      this.sessionError = toApiError(e);
+      // Un error de una pulsación anterior no debe pintarse como si fuera el de la última.
+      if (seq === this.ignoredSeq) {
+        this.showIgnored = before;
+        this.sessionError = toApiError(e);
+      }
     }
   }
 
   async refresh(): Promise<void> {
     try {
-      const s = await this.api.refresh(this.id);
-      if (s) this.applySnapshot(s);
+      // Si el interruptor de ignorados quedó sin aplicar, el refresco normal los vuelve a pedir.
+      // Sin esa marca la llamada se hace igual que siempre (un segundo argumento `undefined`
+      // rompería los espías que comprueban `refresh(tabId)`).
+      const s =
+        this.ignoredDirty && this.showIgnored
+          ? await this.api.refresh(this.id, true)
+          : await this.api.refresh(this.id);
+      if (s) {
+        this.applySnapshot(s);
+        if (this.ignoredDirty) this.ignoredDirty = false;
+      }
     } catch (e) {
       this.sessionError = toApiError(e);
     }

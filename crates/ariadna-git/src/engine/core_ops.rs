@@ -657,7 +657,12 @@ impl GitCliEngine {
     }
 
     /// Página del historial de `rev` (rama, etiqueta o SHA), sin tocar HEAD ni la copia de trabajo.
-    pub async fn log_page_ref(
+    ///
+    /// Nombre único a propósito: el trait `GitServing` expone `log_ref_page` (lo que usa el
+    /// servicio) y su implementación reenvía aquí, así que hay **un solo** nombre en todo el
+    /// código. Un método inherente tiene prioridad sobre el del trait, así que el reenvío no se
+    /// llama a sí mismo.
+    pub async fn log_ref_page(
         &self,
         repo: &Repository,
         rev: &str,
@@ -665,6 +670,11 @@ impl GitCliEngine {
         limit: usize,
     ) -> GitResult<Vec<Commit>> {
         revision(rev)?;
+        // Un rango (`HEAD..otra`) o una expresión (`otra~2`) no es una rama ni una etiqueta:
+        // devolverían un historial parcial como si fuera el de la referencia pinchada.
+        if rev.contains("..") || rev.contains('^') || rev.contains('~') || rev.contains("@{") {
+            return Err(GitError::InvalidReference(rev.to_owned()));
+        }
         let capped = limit.clamp(1, MAX_LOG);
         let mut args = os(&["log", "-n"]);
         args.push(OsString::from(capped.to_string()));

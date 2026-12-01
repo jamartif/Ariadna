@@ -6,6 +6,9 @@ import type { TabState } from './tab.svelte';
 /** Commits por página (el backend admite hasta 500). */
 export const PAGE_SIZE = 100;
 
+/** Tope de espera de `focusBranch` a que termine una carga en curso (ms). */
+const FOCUS_WAIT_MS = 10_000;
+
 /**
  * Historial de UNA pestaña: lista paginada (carga la página siguiente al llegar al final),
  * grafo de ramas incremental, búsqueda global (en Rust, sobre todo el historial), y el
@@ -39,6 +42,11 @@ export class HistoryController {
   private gen = 0;
   private focusSeq = 0;
   private detailGen = 0;
+  /**
+   * Promesa de la carga en curso (`reload`/`loadMore`). `focusBranch` la espera con `await` en vez
+   * de sondear `loading`: si una carga se quedara colgada, el sondeo no tenía final.
+   */
+  private inflight: Promise<void> | null = null;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private loadedRevision = -1;
 
@@ -67,6 +75,16 @@ export class HistoryController {
 
   /** Recarga desde cero (la selección se conserva si el commit sigue existiendo). */
   async reload(): Promise<void> {
+    const run = this.runReload();
+    this.inflight = run;
+    try {
+      await run;
+    } finally {
+      if (this.inflight === run) this.inflight = null;
+    }
+  }
+
+  private async runReload(): Promise<void> {
     const mine = ++this.gen;
     this.loading = true;
     // Una página siguiente en vuelo queda descartada (`gen`) y su `finally` ya no la libera: sin
@@ -97,6 +115,16 @@ export class HistoryController {
 
   /** Carga la página siguiente. */
   async loadMore(): Promise<void> {
+    const run = this.runLoadMore();
+    this.inflight = run;
+    try {
+      await run;
+    } finally {
+      if (this.inflight === run) this.inflight = null;
+    }
+  }
+
+  private async runLoadMore(): Promise<void> {
     if (this.loading || this.loadingMore || !this.hasMore) return;
     const mine = this.gen;
     this.loadingMore = true;
@@ -175,10 +203,12 @@ export class HistoryController {
     // Solo al pinchar otra rama: un snapshot nuevo no debe devolver la selección al último commit.
     if (!changed || !name || !tipSha) return;
     // Grafo completo: el commit puede no estar en las páginas cargadas; se pagina hasta dar con él.
+    // Sin tope en la espera: si la carga en curso no termina nunca (por ejemplo, un `loading` que se
+    // quedó a `true`), `focusBranch` abandonaba en vez de sondear para siempre, y el `focusSeq`
+    // impide que dos ramas pinchadas seguidas se pisen.
+    const deadline = Date.now() + FOCUS_WAIT_MS;
     for (let i = 0; i < 40 && !this.commits.some((c) => c.sha === tipSha) && this.hasMore; i++) {
-      // Si hay una carga en curso se espera a que acabe en vez de abandonar sin seleccionar nada.
-      while (this.loading || this.loadingMore) await new Promise((r) => setTimeout(r, 30));
-      if (mine !== this.focusSeq) return;
+      if (!(await this.waitIdle(mine, deadline))) return;
       await this.loadMore();
     }
     if (mine !== this.focusSeq) return;
@@ -186,6 +216,24 @@ export class HistoryController {
     if (!tip) return;
     await this.select(tip);
     this.reveal = { sha: tipSha, seq: (this.reveal?.seq ?? 0) + 1 };
+  }
+
+  /**
+   * Espera a que no haya ninguna carga en curso. Devuelve `false` cuando hay que abandonar: otra
+   * rama se pinchó por el medio (`focusSeq`) o se pasó el tope de tiempo.
+   */
+  private async waitIdle(mine: number, deadline: number): Promise<boolean> {
+    while (this.inflight || this.loading || this.loadingMore) {
+      if (mine !== this.focusSeq || Date.now() > deadline) return false;
+      const p = this.inflight;
+      if (p) {
+        // El error de una carga ya queda en `error`/`loading`; aquí solo se espera a que acabe.
+        await p.catch(() => undefined);
+      } else {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    }
+    return mine === this.focusSeq;
   }
 
   /** Cambia el ámbito del historial (`all` = grafo completo) y recarga desde cero. */

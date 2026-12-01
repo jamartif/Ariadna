@@ -56,6 +56,9 @@
           list?.scrollToIndex(i);
           h.reveal = null;
         });
+      // Si el commit no está, la petición se consume igual: dejarla puesta la haría dispararse más
+      // tarde con una lista distinta (dependencia implícita con `focusBranch`).
+      else h.reveal = null;
     });
   });
 
