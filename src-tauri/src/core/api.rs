@@ -270,6 +270,137 @@ pub struct CloneProgressEvent {
     pub percent: Option<u8>,
 }
 
+/// Evento `ai-review-progress`: progreso de la revisión de una PR con IA (plan §3.9).
+///
+/// Andamiaje de alpha.18: el tipo y su emisión están listos, pero la orquestación que lo
+/// produce (`pr_review_ops.rs`, con el crate `ariadna-review`) aún no existe. La revisión
+/// corre en su propia ranura de cancelación, así que estos eventos conviven con los
+/// `session-event` de las generaciones de la misma pestaña. Nunca llevan diff ni prompt:
+/// solo rutas, contadores y los comentarios ya validados.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewEvent {
+    pub tab_id: String,
+    /// Identifica la revisión concreta (uno nuevo por cada `ai_review_pull_request`).
+    pub review_id: String,
+    #[serde(flatten)]
+    pub kind: AiReviewEventKind,
+}
+
+/// Qué acaba de ocurrir en la revisión. La unión discrimina por `kind`, como el resto de
+/// eventos.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AiReviewEventKind {
+    /// Fase del pipeline (plan §3.4): recoger, checks, revisión, síntesis o fin.
+    Phase { phase: AiReviewPhase },
+    /// Empieza a revisarse un bloque de ficheros (`done` de `total`).
+    FileStarted {
+        paths: Vec<String>,
+        done: u32,
+        total: u32,
+    },
+    /// Un bloque termina revisado (sus comentarios llegan aparte, en `partialComments`).
+    FileDone {
+        paths: Vec<String>,
+        done: u32,
+        total: u32,
+    },
+    /// Un bloque falla (timeout, salida ilegible…): la revisión sigue con el resto.
+    FileFailed {
+        paths: Vec<String>,
+        done: u32,
+        total: u32,
+    },
+    /// Comentarios ya validados y anclados, en cuanto termina cada bloque.
+    PartialComments { comments: Vec<AiReviewComment> },
+    /// Tokens consumidos hasta el momento (entrada y salida).
+    Tokens { input: u64, output: u64 },
+    /// Fin de la revisión: `ok` y, si falló (o quedó incompleta), el `ApiError` —
+    /// `AI_REVIEW_PARTIAL` es informativo y no aborta.
+    Finished { ok: bool, error: Option<ApiError> },
+}
+
+/// Fase del pipeline de revisión (plan §3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewPhase {
+    /// Recoger el contexto de la PR (detalle, diff, checks).
+    Collect,
+    /// Checks deterministas y veredicto.
+    Checks,
+    /// Revisión por bloques con el modelo.
+    Review,
+    /// Síntesis del informe.
+    Synthesis,
+    /// Revisión terminada.
+    Done,
+}
+
+/// Comentario de la revisión tal como viaja en `partialComments`: proyección IPC del
+/// `ReviewComment` del (futuro) crate `ariadna-review` (plan §3.6). Nunca lleva el diff ni
+/// el prompt: solo la ruta, las líneas y el texto propuesto por el modelo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewComment {
+    pub path: String,
+    /// Lado del diff al que apuntan las líneas.
+    pub side: AiReviewSide,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub category: AiReviewCategory,
+    pub severity: AiReviewSeverity,
+    pub title: String,
+    pub body: String,
+    /// Corrección propuesta para `startLine..=endLine`, si la hay.
+    pub suggestion: Option<AiReviewSuggestion>,
+    /// 0.0–1.0; por debajo del umbral la UI lo oculta por defecto (plan §3.7).
+    pub confidence: f32,
+}
+
+/// Lado del diff al que apunta un comentario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewSide {
+    /// Lado nuevo (la versión que propone la PR).
+    New,
+    /// Lado viejo (la base).
+    Old,
+}
+
+/// Categoría del hallazgo (plan §3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewCategory {
+    Bug,
+    Logic,
+    Security,
+    Performance,
+    Tests,
+    Style,
+    Maintainability,
+    Docs,
+}
+
+/// Severidad del hallazgo (plan §3.6): `critical`/`major` cuentan como bloqueantes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReviewSeverity {
+    Critical,
+    Major,
+    Minor,
+    Nit,
+}
+
+/// Sugerencia de corrección: el texto que sustituye a las líneas del comentario.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReviewSuggestion {
+    pub replacement: String,
+    /// Lenguaje para el resaltado (opcional).
+    pub language: Option<String>,
+}
+
 /// Resultado de `test_credential`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -279,7 +410,7 @@ pub struct CredentialTest {
 }
 
 /// Eventos de la app hacia la UI. La capa Tauri los traduce a `snapshot`, `tab-updated`,
-/// `session-event`, `tabs-changed` y `clone-progress`.
+/// `session-event`, `tabs-changed`, `clone-progress`, `notice` y `ai-review-progress`.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     CloneProgress(CloneProgressEvent),
@@ -288,6 +419,7 @@ pub enum AppEvent {
     Session(ApiSessionEvent),
     TabsChanged(AppState),
     Notice(NoticeEvent),
+    AiReview(AiReviewEvent),
 }
 
 /// Destino de los eventos (Tauri en producción, un colector en los tests).
@@ -644,4 +776,121 @@ pub struct AiPullRequestSuggestion {
     pub head: String,
     /// Commits de la rama desde el ancestro común (aunque solo se envíen los últimos 50).
     pub commit_count: usize,
+}
+
+#[cfg(test)]
+mod ai_review_tests {
+    //! La forma JSON del evento `ai-review-progress` es contrato (`docs/ipc.md`): unión
+    //! discriminada por `kind` con `tabId`/`reviewId` comunes, todo en camelCase.
+    use super::*;
+    use serde_json::json;
+
+    fn event(kind: AiReviewEventKind) -> AiReviewEvent {
+        AiReviewEvent {
+            tab_id: "tab-1".to_owned(),
+            review_id: "r-7".to_owned(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn fase_y_bloques_serializan_camelcase() {
+        let v = serde_json::to_value(event(AiReviewEventKind::Phase {
+            phase: AiReviewPhase::Collect,
+        }))
+        .expect("serializable");
+        assert_eq!(
+            v,
+            json!({ "tabId": "tab-1", "reviewId": "r-7", "kind": "phase", "phase": "collect" })
+        );
+
+        let v = serde_json::to_value(event(AiReviewEventKind::FileStarted {
+            paths: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+            done: 2,
+            total: 12,
+        }))
+        .expect("serializable");
+        assert_eq!(
+            v,
+            json!({
+                "tabId": "tab-1", "reviewId": "r-7", "kind": "fileStarted",
+                "paths": ["src/a.rs", "src/b.rs"], "done": 2, "total": 12
+            })
+        );
+
+        let v = serde_json::to_value(event(AiReviewEventKind::FileFailed {
+            paths: vec!["src/c.rs".to_owned()],
+            done: 3,
+            total: 12,
+        }))
+        .expect("serializable");
+        assert_eq!(v["kind"], "fileFailed", "{v}");
+        assert_eq!(v["done"], 3, "{v}");
+    }
+
+    #[test]
+    fn los_comentarios_parciales_llevan_sus_campos_del_plan() {
+        let comment = AiReviewComment {
+            path: "src/a.rs".to_owned(),
+            side: AiReviewSide::New,
+            start_line: 10,
+            end_line: 12,
+            category: AiReviewCategory::Bug,
+            severity: AiReviewSeverity::Major,
+            title: "Posible `unwrap()` sobre `None`".to_owned(),
+            body: "Si `a` es `None`, el proceso termina.".to_owned(),
+            suggestion: Some(AiReviewSuggestion {
+                replacement: "let b = a.ok_or(Error::Missing)?;".to_owned(),
+                language: Some("rust".to_owned()),
+            }),
+            confidence: 0.75,
+        };
+        let v = serde_json::to_value(event(AiReviewEventKind::PartialComments {
+            comments: vec![comment],
+        }))
+        .expect("serializable");
+        assert_eq!(v["kind"], "partialComments", "{v}");
+        let c = &v["comments"][0];
+        assert_eq!(c["path"], "src/a.rs");
+        assert_eq!(c["side"], "new");
+        assert_eq!(c["startLine"], 10);
+        assert_eq!(c["endLine"], 12);
+        assert_eq!(c["category"], "bug");
+        assert_eq!(c["severity"], "major");
+        assert_eq!(
+            c["suggestion"]["replacement"],
+            "let b = a.ok_or(Error::Missing)?;"
+        );
+        assert_eq!(c["confidence"], 0.75);
+    }
+
+    #[test]
+    fn tokens_y_fin_serializan_y_el_fin_lleva_el_error() {
+        let v = serde_json::to_value(event(AiReviewEventKind::Tokens {
+            input: 1200,
+            output: 300,
+        }))
+        .expect("serializable");
+        assert_eq!(
+            v,
+            json!({ "tabId": "tab-1", "reviewId": "r-7", "kind": "tokens", "input": 1200, "output": 300 })
+        );
+
+        let v = serde_json::to_value(event(AiReviewEventKind::Finished {
+            ok: false,
+            error: Some(ApiError::ai_review_partial(Some("2 bloques".to_owned()))),
+        }))
+        .expect("serializable");
+        assert_eq!(v["kind"], "finished", "{v}");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"]["code"], "AI_REVIEW_PARTIAL");
+
+        // Sin error va como `null`, como `OperationFinished` de `session-event`.
+        let v = serde_json::to_value(event(AiReviewEventKind::Finished {
+            ok: true,
+            error: None,
+        }))
+        .expect("serializable");
+        assert!(v["error"].is_null(), "{v}");
+    }
 }
