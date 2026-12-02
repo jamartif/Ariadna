@@ -9,10 +9,13 @@ use std::sync::Arc;
 use ariadna_hosting::*;
 use common::*;
 use serde_json::{json, Value};
-use wiremock::matchers::{body_partial_json, header, method, path, query_param};
+use wiremock::matchers::{
+    body_partial_json, header, method, path, query_param, query_param_is_missing,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PRS: &str = "/org/proj/_apis/git/repositories/repo/pullrequests";
+const BUILDS: &str = "/org/proj/_apis/build/builds";
 
 async fn provider(server: &MockServer, cfg: HttpConfig) -> Box<dyn PullRequestProvider> {
     make(base_url(server, "/org"), cfg)
@@ -956,6 +959,206 @@ async fn work_item_details_sin_ids_no_llama() {
     let az = azure(&server, fast());
     assert!(az.work_item_details(&[]).await.unwrap().is_empty());
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn review_context_lee_builds_timeline_y_estados() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(BUILDS))
+        .and(query_param("branchName", "refs/pull/9/merge"))
+        .and(query_param("reasonFilter", "pullRequest"))
+        .and(query_param("queryOrder", "queueTimeDescending"))
+        .and(query_param("$top", "20"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"count": 3, "value": [
+            {"id": 52, "status": "completed", "result": "failed",
+             "definition": {"id": 2, "name": "CI"},
+             "_links": {"web": {"href": "https://dev.azure.com/org/proj/_build/results?buildId=52"}}},
+            {"id": 51, "status": "completed", "result": "succeeded",
+             "definition": {"id": 1, "name": "Compilar"}},
+            {"id": 50, "status": "completed", "result": "succeeded",
+             "definition": {"id": 2, "name": "CI"}},
+            {"id": 53, "status": "inProgress", "result": null,
+             "definition": {"id": 3, "name": "Sonar"}}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{BUILDS}/52/timeline"),
+        json!({"records": [
+            {"name": "Preparar", "result": "succeeded", "state": "completed"},
+            {"name": "Test unitarios", "result": "failed", "state": "completed"},
+            {"name": "Empaquetar", "result": "failed", "state": "completed"}
+        ]}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/statuses"),
+        json!({"value": [
+            {"state": "succeeded", "description": "ok", "context": {"name": "quality-gate", "genre": "Sonar"}, "targetUrl": "https://sonar.example/9"},
+            {"state": "failed", "description": "cobertura baja", "context": {"name": "coverage", "genre": "Sonar"}},
+            {"state": "pending", "description": "en curso", "context": {"name": "security", "genre": "Sonar"}}
+        ]}),
+    )
+    .await;
+
+    let p = provider(&server, fast()).await;
+    let ctx = p.review_context(9).await.unwrap();
+    // Se queda el último build de cada definición, en el orden que da el servidor.
+    assert_eq!(ctx.builds.len(), 3);
+    let ci = &ctx.builds[0];
+    assert_eq!((ci.id, ci.definition_name.as_str()), (52, "CI"));
+    assert_eq!(ci.status, CheckStatus::Failing);
+    assert_eq!(ci.failed_task.as_deref(), Some("Test unitarios"));
+    assert_eq!(
+        ci.url.as_deref(),
+        Some("https://dev.azure.com/org/proj/_build/results?buildId=52")
+    );
+    assert_eq!(ctx.builds[1].id, 51);
+    assert_eq!(ctx.builds[1].status, CheckStatus::Passing);
+    assert_eq!(ctx.builds[2].status, CheckStatus::Pending);
+    assert_eq!(ctx.statuses.len(), 3);
+    assert_eq!(ctx.statuses[0].name, "Sonar / quality-gate");
+    assert_eq!(ctx.statuses[0].kind.as_deref(), Some("Status"));
+    assert_eq!(ctx.statuses[0].blocking, None);
+    assert_eq!(ctx.statuses[1].status, CheckStatus::Failing);
+    assert_eq!(ctx.statuses[2].status, CheckStatus::Pending);
+    assert!(ctx.builds_unknown_reason.is_none());
+    assert!(ctx.statuses_unknown_reason.is_none());
+}
+
+#[tokio::test]
+async fn review_context_degrada_builds_con_403_y_motivo() {
+    let server = MockServer::start().await;
+    err(
+        &server,
+        "GET",
+        BUILDS,
+        403,
+        json!({"message": "TF401027: You need the Build (Read) permission to perform this operation."}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/statuses"),
+        json!({"value": [
+            {"state": "succeeded", "context": {"name": "quality-gate", "genre": "Sonar"}}
+        ]}),
+    )
+    .await;
+
+    let p = provider(&server, fast()).await;
+    let ctx = p.review_context(9).await.unwrap();
+    assert!(ctx.builds.is_empty());
+    let reason = ctx.builds_unknown_reason.expect("motivo de degradación");
+    assert!(reason.contains("Build (Read)"), "{reason}");
+    assert!(ctx.statuses_unknown_reason.is_none());
+}
+
+#[tokio::test]
+async fn review_context_degrada_estados_con_403_y_motivo() {
+    let server = MockServer::start().await;
+    ok(&server, "GET", BUILDS, json!({"value": []})).await;
+    err(
+        &server,
+        "GET",
+        &format!("{PRS}/9/statuses"),
+        403,
+        json!({"message": "TF401027: You need the Code (Read) permission to perform this operation."}),
+    )
+    .await;
+
+    let p = provider(&server, fast()).await;
+    let ctx = p.review_context(9).await.unwrap();
+    assert!(ctx.statuses.is_empty());
+    assert!(ctx.builds_unknown_reason.is_none());
+    let reason = ctx.statuses_unknown_reason.expect("motivo de degradación");
+    assert!(reason.contains("Code (Read)"), "{reason}");
+    assert!(reason.contains("estados"), "{reason}");
+}
+
+#[tokio::test]
+async fn review_context_acepta_lista_vacia_de_estados() {
+    let server = MockServer::start().await;
+    ok(&server, "GET", BUILDS, json!({"value": []})).await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/statuses"),
+        json!({"value": []}),
+    )
+    .await;
+
+    let p = provider(&server, fast()).await;
+    let ctx = p.review_context(9).await.unwrap();
+    assert!(ctx.statuses.is_empty());
+    assert!(ctx.statuses_unknown_reason.is_none());
+}
+
+#[tokio::test]
+async fn los_commits_se_paginan_con_continuation_token() {
+    let server = MockServer::start().await;
+    ok(&server, "GET", &format!("{PRS}/9"), pr_json(9, "active")).await;
+    ok(
+        &server,
+        "GET",
+        "/org/proj/_apis/policy/evaluations",
+        json!({"value": []}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/workitems"),
+        json!({"value": []}),
+    )
+    .await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/iterations"),
+        json!({"value": []}),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PRS}/9/commits")))
+        .and(query_param("$top", "100"))
+        .and(query_param_is_missing("continuationToken"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-ms-continuationtoken", "pagina-2")
+                .set_body_json(json!({"value": [
+                    {"commitId": "c1", "comment": "Primero", "author": {"name": "Ana"}}
+                ]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PRS}/9/commits")))
+        .and(query_param("$top", "100"))
+        .and(query_param("continuationToken", "pagina-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [
+            {"commitId": "c2", "comment": "Segundo", "author": {"name": "Beto"}}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let p = provider(&server, fast()).await;
+    let d = p.detail(9).await.unwrap();
+    let commits: Vec<(&str, &str)> = d
+        .commits
+        .iter()
+        .map(|c| (c.sha.as_str(), c.subject.as_str()))
+        .collect();
+    assert_eq!(commits, [("c1", "Primero"), ("c2", "Segundo")]);
 }
 
 #[tokio::test]
