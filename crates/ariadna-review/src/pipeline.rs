@@ -89,6 +89,12 @@ impl std::error::Error for ReviewError {}
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewOptions {
     /// Tope de tokens de entrada por llamada al modelo.
+    ///
+    /// Por defecto 22 000: el CLI del proveedor tiene un timeout de 120 s y un
+    /// bloque de 60 000 tokens (el valor antiguo) no terminaba a tiempo con el
+    /// CLI frío o la máquina cargada. Con 22 000 cada llamada cabe holgadamente
+    /// en el timeout; a cambio salen más bloques y por tanto más llamadas, pero
+    /// ninguna se pierde por exceder el tiempo de espera.
     pub max_input_tokens_per_call: u32,
     /// Tope global de tokens de entrada de toda la revisión.
     pub max_total_input_tokens: u32,
@@ -103,7 +109,7 @@ pub struct ReviewOptions {
 impl Default for ReviewOptions {
     fn default() -> Self {
         Self {
-            max_input_tokens_per_call: 60_000,
+            max_input_tokens_per_call: 22_000,
             max_total_input_tokens: 400_000,
             max_files: 150,
             include_nits: false,
@@ -298,6 +304,9 @@ pub async fn run(
     let mut bloques_fallidos = 0usize;
     let total = chunks.len();
     let mut truncados = 0u32;
+    // Último error de backend no fatal: si al final fallan TODOS los bloques
+    // (§3.6) es el error que se devuelve al usuario.
+    let mut ultimo_error_backend: Option<ReviewError> = None;
 
     for (i, ch) in chunks.iter().enumerate() {
         if cancel.is_cancelled() {
@@ -318,25 +327,55 @@ pub async fn run(
         let raw = match llamar(backend, &user, &system).await {
             Ok(t) => t,
             Err(ReviewError::Cancelled) => break,
-            Err(e) => return Err(e),
+            // Error fatal (sin proveedor, sin sesión, cuota…): todos los
+            // bloques fallarían igual; el usuario debe arreglar la
+            // configuración, así que se propaga.
+            Err(e) if es_fatal(&e) => return Err(e),
+            // Error no fatal (timeout del CLI, proveedor lento, red, salida
+            // inválida): falla este bloque, no la revisión. Sus rutas quedan
+            // como fallidas y se sigue con el siguiente bloque.
+            Err(e) => {
+                ultimo_error_backend = Some(e);
+                if ch.truncated {
+                    truncados += 1;
+                }
+                for p in &rutas_bloque {
+                    walkthroughs.entry(p.clone()).or_insert_with(|| fallido(p));
+                }
+                bloques_fallidos += 1;
+                progress.files_activity(&rutas_bloque, i + 1, total, true);
+                continue;
+            }
         };
         let (tin, tout) = contar_tokens(&user, &system, &raw, &mut tokens_in, &mut tokens_out);
         progress.tokens(tin, tout);
 
-        // Parseo con un reintento de reparación (§3.6).
+        // Parseo con un reintento de reparación (§3.6). Si el reintento falla
+        // con un error no fatal, el bloque queda fallido (como cuando el
+        // parseo sale vacío) y la revisión sigue con el siguiente.
         let mut revisiones = match parse_file_review(&raw) {
             Ok(v) => Some(v),
             Err(e1) => {
                 let reintento = format!("{user}{}", repair_note(&e1.to_string()));
-                let raw2 = match llamar(backend, &reintento, &system).await {
-                    Ok(t) => t,
+                match llamar(backend, &reintento, &system).await {
+                    Ok(raw2) => {
+                        let (tin, tout) = contar_tokens(
+                            &reintento,
+                            &system,
+                            &raw2,
+                            &mut tokens_in,
+                            &mut tokens_out,
+                        );
+                        progress.tokens(tin, tout);
+                        parse_file_review(&raw2).ok()
+                    }
                     Err(ReviewError::Cancelled) => break,
-                    Err(e) => return Err(e),
-                };
-                let (tin, tout) =
-                    contar_tokens(&reintento, &system, &raw2, &mut tokens_in, &mut tokens_out);
-                progress.tokens(tin, tout);
-                parse_file_review(&raw2).ok()
+                    Err(e) if es_fatal(&e) => return Err(e),
+                    Err(e) => {
+                        ultimo_error_backend = Some(e);
+                        None
+                    }
+                }
             }
         };
 
@@ -408,11 +447,15 @@ pub async fn run(
 
     let cancelado = cancel.is_cancelled();
 
-    // §3.6: solo si fallan TODOS los bloques se devuelve error.
+    // §3.6: solo si fallan TODOS los bloques se devuelve error. Si el motivo
+    // fue un fallo del backend (p. ej. timeout en todos los bloques), se
+    // devuelve ese error; si fue parseo vacío, el de siempre.
     if total > 0 && bloques_fallidos == total && !cancelado {
-        return Err(ReviewError::BadOutput(
-            "todos los bloques produjeron una salida inválida tras el reintento".into(),
-        ));
+        return Err(ultimo_error_backend.unwrap_or_else(|| {
+            ReviewError::BadOutput(
+                "todos los bloques produjeron una salida inválida tras el reintento".into(),
+            )
+        }));
     }
 
     // Ficheros que no llegaron a revisarse (cancelación a mitad).
@@ -538,6 +581,42 @@ async fn llamar(backend: &dyn LlmBackend, user: &str, system: &str) -> Result<St
             AiError::Cancelled => ReviewError::Cancelled,
             otro => ReviewError::Backend(otro.to_string()),
         })
+}
+
+/// ¿Es este un error fatal para toda la revisión?
+///
+/// Un error es fatal cuando cualquier bloque fallaría igual: no hay proveedor
+/// instalado o disponible, falta la sesión o el consentimiento, la cuota está
+/// agotada o la IA está desactivada. En esos casos se propaga el error porque
+/// seguir solo produciría el mismo fallo bloque tras bloque y el usuario tiene
+/// que arreglar la configuración.
+///
+/// El resto (timeout del CLI, proveedor que termina con error, red, límite de
+/// peticiones, salida inválida) se considera transitorio: falla el bloque, no
+/// la revisión.
+///
+/// [`llamar`] aplana las variantes de [`AiError`] a [`ReviewError::Backend`]
+/// con su mensaje de `Display` (la forma pública de `ReviewError` no puede
+/// cambiar para conservar la variante), así que aquí se clasifica por marcadores
+/// estables del texto. Los marcadores son los mensajes `#[error(...)]` de
+/// `AiError` en `ariadna-ai`, que son la interfaz que ya ve el usuario y por
+/// tanto se mantienen estables.
+fn es_fatal(e: &ReviewError) -> bool {
+    let ReviewError::Backend(msg) = e else {
+        // TooLarge / BadOutput / Cancelled no son errores de configuración.
+        return false;
+    };
+    [
+        "no está instalado",                    // AiError::NotInstalled
+        "no tiene sesión",                      // AiError::NotLoggedIn
+        "ha agotado su cuota",                  // AiError::Quota
+        "Falta el consentimiento",              // AiError::ConsentRequired
+        "está desactivado en este perfil",      // AiError::ProviderDisabled
+        "La IA está desactivada",               // AiError::AiDisabled
+        "No hay un proveedor de IA disponible", // AiError::NoProviderAvailable
+    ]
+    .iter()
+    .any(|m| msg.contains(m))
 }
 
 /// Cuenta los tokens de una llamada y los acumula; devuelve los de esta llamada.
@@ -722,6 +801,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::model::CheckVerdictStatus;
+    use ariadna_ai::ProviderId;
     use ariadna_hosting::{FileStatus, PrFileChange};
 
     // --- utilidades ------------------------------------------------------------
@@ -809,6 +889,10 @@ mod tests {
         /// Cancelar el token al terminar la llamada K.
         cancelar_en: Option<usize>,
         cancel: CancellationToken,
+        /// Llamadas (1-based) que devuelven `error` (timeout, sin sesión…).
+        error_en: Vec<usize>,
+        /// Error del proveedor que devuelven las llamadas de `error_en`.
+        error: Option<AiError>,
     }
 
     impl FakeBackend {
@@ -819,11 +903,17 @@ mod tests {
                 fallar_primeras: 0,
                 cancelar_en: None,
                 cancel: cancel.clone(),
+                error_en: Vec::new(),
+                error: None,
             }
         }
 
         fn prompts(&self) -> Vec<String> {
             self.prompts.lock().expect("prompts").clone()
+        }
+
+        fn llamadas(&self) -> usize {
+            self.llamadas.load(Ordering::SeqCst)
         }
     }
 
@@ -840,10 +930,42 @@ mod tests {
                     self.cancel.cancel();
                 }
             }
+            if self.error_en.contains(&n) {
+                if let Some(e) = &self.error {
+                    return Err(e.clone());
+                }
+            }
             if n <= self.fallar_primeras {
                 return Ok("esto desde luego no es JSON valido".into());
             }
             Ok(json_desde_prompt(&req.prompt))
+        }
+    }
+
+    /// Backend que falla SIEMPRE con el mismo error del proveedor.
+    struct BackendSiempreError {
+        error: AiError,
+        llamadas: AtomicUsize,
+    }
+
+    impl BackendSiempreError {
+        fn nuevo(error: AiError) -> Self {
+            Self {
+                error,
+                llamadas: AtomicUsize::new(0),
+            }
+        }
+
+        fn llamadas(&self) -> usize {
+            self.llamadas.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl LlmBackend for BackendSiempreError {
+        async fn complete_raw(&self, _req: LlmRequest) -> Result<String, AiError> {
+            self.llamadas.fetch_add(1, Ordering::SeqCst);
+            Err(self.error.clone())
         }
     }
 
@@ -1111,6 +1233,225 @@ mod tests {
             .expect_err("todos los bloques fallidos");
         assert!(matches!(err, ReviewError::BadOutput(_)));
         assert_eq!(err.code(), "AI_REVIEW_BAD_OUTPUT");
+    }
+
+    #[tokio::test]
+    async fn un_timeout_en_un_bloque_no_mata_la_revision() {
+        // Varios bloques; la llamada del PRIMER bloque agota el tiempo de
+        // espera del CLI: ese bloque falla, sus ficheros quedan como fallidos
+        // y el resto se revisa con normalidad.
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let mut backend = FakeBackend::nuevo(&cancel);
+        backend.error = Some(AiError::Timeout {
+            provider: ProviderId::Claude,
+        });
+        backend.error_en = vec![1];
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+
+        assert!(informe.partial, "el bloque con timeout marca el parcial");
+        assert_eq!(informe.files.len(), 12);
+        let fallidos = informe
+            .files
+            .iter()
+            .filter(|w| w.status == WalkthroughStatus::Failed)
+            .count();
+        let ok = informe
+            .files
+            .iter()
+            .filter(|w| w.status == WalkthroughStatus::Ok)
+            .count();
+        assert!(fallidos > 0, "los ficheros del bloque con timeout fallan");
+        assert!(ok > 0, "el resto de bloques se revisa igual");
+        assert_eq!(informe.comments.len(), ok, "un comentario por fichero Ok");
+        // La revisión siguió tras el bloque fallido.
+        assert!(
+            backend.llamadas() > 1,
+            "hay más llamadas tras el timeout: {}",
+            backend.llamadas()
+        );
+        // El bloque con timeout se reporta como fallido por `files_activity`.
+        assert!(registro
+            .bloques
+            .lock()
+            .expect("bloques")
+            .iter()
+            .any(|(_, _, failed)| *failed));
+    }
+
+    #[tokio::test]
+    async fn el_reintento_de_reparacion_con_timeout_no_mata_la_revision() {
+        // El primer bloque devuelve JSON inválido y su reintento de reparación
+        // se queda sin tiempo: el bloque falla (como si el parseo saliera
+        // vacío) y el resto de bloques se revisa con normalidad.
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let mut backend = FakeBackend::nuevo(&cancel);
+        backend.fallar_primeras = 1; // bloque 1: basura → reintento
+        backend.error = Some(AiError::Timeout {
+            provider: ProviderId::Claude,
+        });
+        backend.error_en = vec![2]; // reintento del bloque 1: timeout
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+
+        assert!(informe.partial);
+        let fallidos = informe
+            .files
+            .iter()
+            .filter(|w| w.status == WalkthroughStatus::Failed)
+            .count();
+        let ok = informe
+            .files
+            .iter()
+            .filter(|w| w.status == WalkthroughStatus::Ok)
+            .count();
+        assert!(fallidos > 0, "el bloque cuyo reinteto falló queda Failed");
+        assert!(ok > 0, "el resto de bloques sigue");
+        assert_eq!(informe.comments.len(), ok);
+    }
+
+    #[tokio::test]
+    async fn timeout_en_todos_los_bloques_devuelve_error() {
+        // Si TODOS los bloques agotan el tiempo de espera no hay informe vacío:
+        // se devuelve el error del backend.
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let backend = BackendSiempreError::nuevo(AiError::Timeout {
+            provider: ProviderId::Claude,
+        });
+        let registro = Registro::default();
+
+        let err = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect_err("todos los bloques con timeout");
+        assert!(matches!(err, ReviewError::Backend(_)));
+        assert_eq!(err.code(), "AI_REVIEW_BACKEND_FAILED");
+        assert!(err.to_string().contains("tardó demasiado"));
+    }
+
+    #[tokio::test]
+    async fn un_error_fatal_de_configuracion_aborta_la_revision() {
+        // Sin sesión no tiene sentido seguir: todos los bloques fallarían
+        // igual. El error se propaga ya en el primer bloque.
+        let files: Vec<FilePatch> = (0..3).map(|i| grande(i, 20)).collect();
+        let ctx = contexto(files, ReviewOptions::default());
+        let cancel = sin_politicas();
+        let backend = BackendSiempreError::nuevo(AiError::NotLoggedIn {
+            provider: ProviderId::Claude,
+            login_command: "claude login".into(),
+        });
+        let registro = Registro::default();
+
+        let err = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect_err("error fatal propagado");
+        assert!(matches!(err, ReviewError::Backend(_)));
+        assert_eq!(err.code(), "AI_REVIEW_BACKEND_FAILED");
+        assert!(err.to_string().contains("no tiene sesión"));
+        // No se intentó ningún bloque más tras el error fatal.
+        assert_eq!(
+            backend.llamadas(),
+            1,
+            "el error fatal se propaga sin probar más bloques"
+        );
+    }
+
+    #[test]
+    fn es_fatal_distingue_configuracion_de_transitorios() {
+        let timeout = ReviewError::Backend(
+            AiError::Timeout {
+                provider: ProviderId::Claude,
+            }
+            .to_string(),
+        );
+        assert!(!es_fatal(&timeout), "el timeout es transitorio");
+        let proveedor_caido = ReviewError::Backend(
+            AiError::ProviderFailed {
+                provider: ProviderId::Claude,
+                exit_code: Some(1),
+                detail: "boom".into(),
+            }
+            .to_string(),
+        );
+        assert!(
+            !es_fatal(&proveedor_caido),
+            "un CLI que muere es transitorio"
+        );
+        let limite = ReviewError::Backend(
+            AiError::RateLimited {
+                retry_after_secs: 30,
+            }
+            .to_string(),
+        );
+        assert!(!es_fatal(&limite), "el límite de peticiones es transitorio");
+
+        assert!(es_fatal(&ReviewError::Backend(
+            AiError::NotLoggedIn {
+                provider: ProviderId::Claude,
+                login_command: "claude login".into(),
+            }
+            .to_string()
+        )));
+        assert!(es_fatal(&ReviewError::Backend(
+            AiError::Quota {
+                provider: ProviderId::Claude,
+                detail: "límite semanal".into(),
+            }
+            .to_string()
+        )));
+        assert!(es_fatal(&ReviewError::Backend(
+            AiError::NotInstalled {
+                provider: ProviderId::Codex,
+                hint: "instálalo".into(),
+            }
+            .to_string()
+        )));
+        assert!(!es_fatal(&ReviewError::TooLarge));
+        assert!(!es_fatal(&ReviewError::Cancelled));
+        assert!(!es_fatal(&ReviewError::BadOutput("x".into())));
+    }
+
+    #[test]
+    fn el_tope_por_defecto_por_llamada_cabe_en_el_timeout_del_cli() {
+        // El default debe estar en el rango pedido (20 000–25 000): por encima,
+        // un bloque no termina dentro del timeout de 120 s del CLI.
+        let por_defecto = ReviewOptions::default().max_input_tokens_per_call;
+        assert!(
+            (20_000..=25_000).contains(&por_defecto),
+            "el default debe estar entre 20 000 y 25 000: {por_defecto}"
+        );
+        // Y con ese default un contexto grande NO cabe en un solo bloque:
+        // más bloques, pero cada uno termina dentro del timeout.
+        let files: Vec<FilePatch> = (0..30).map(|i| grande(i, 4_000)).collect();
+        let bloques = chunk(&files, por_defecto as usize);
+        assert!(
+            bloques.len() > 1,
+            "un contexto grande produce varios bloques, hubo {}",
+            bloques.len()
+        );
     }
 
     #[tokio::test]

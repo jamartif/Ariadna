@@ -302,8 +302,10 @@ const REVIEW_CHECKS: AiReviewCheckVerdict = {
 };
 
 const REVIEW_SYNTHESIS: AiReviewSynthesis = {
+  // Texto plano y funcional, como pide el prompt de síntesis (2-4 frases, sin markdown):
+  // el resumen se pinta en la cabecera y es lo primero que se lee.
   summary:
-    '## Resumen\n\nAñade la revisión de pull requests con IA para Azure DevOps: un pipeline en el crate nuevo `ariadna-review` que trocea el diff por fichero, pide una revisión estructurada al modelo y compone un informe con veredicto, recorrido por fichero y hallazgos anclados al diff.\n\nLa PR está bien dividida (motor, comandos e interfaz); el riesgo principal está en la validación de anclas y en los bloques que no validen.',
+    'Añade la revisión de pull requests con IA: quien revisa puede pedir un informe de la PR y ver, en la misma pantalla, qué cambia, qué riesgo tiene y en qué líneas conviene mirar. El informe se guarda por PR, así que sigue ahí al volver, y se puede cancelar a mitad conservando lo ya revisado. Cumple lo descrito en el plan salvo los builds y estados de la PR, que quedan para la fase siguiente.',
   riskLevel: 'medium',
   intentMatches: 'partial',
   intentNotes: 'Cubre lo descrito en el plan salvo los builds y estados de la PR, que quedan para la fase siguiente.',

@@ -161,11 +161,13 @@
       </p>
     </header>
 
-    <PrAiChecks checks={r.checks} />
-
+    <!-- Resumen funcional en la cabecera: bloque propio bajo el título, bien visible y
+         por delante de los checks y del walkthrough técnico (que va después). -->
     <section class="blk" aria-labelledby="pr-ai-h-sum">
       <h3 id="pr-ai-h-sum">{t('pr.aiReview.summary')}</h3>
-      <MarkdownView source={r.synthesis.summary} />
+      <div class="sum" data-testid="pr-ai-review-summary">
+        <MarkdownView source={r.synthesis.summary} />
+      </div>
       <p class="line">
         <PrBadge tone={RISK_TONE[r.synthesis.riskLevel]} label={t(RISK_LABEL[r.synthesis.riskLevel])} />
         <span class="muted">{t(INTENT_LABEL[r.synthesis.intentMatches])}</span>
@@ -182,6 +184,8 @@
         </div>
       {/if}
     </section>
+
+    <PrAiChecks checks={r.checks} onview={() => pr.setView('overview')} />
 
     <section class="blk" data-testid="pr-ai-review-walkthrough" aria-labelledby="pr-ai-h-walk">
       <h3 id="pr-ai-h-walk">{t('pr.aiReview.walkthrough')} <span class="chip">{r.files.length}</span></h3>
@@ -273,6 +277,11 @@
   }
   .mono {
     font-family: var(--font-mono);
+  }
+  /* Resumen de la cabecera: texto principal (MarkdownView pinta text-md), sin
+     truncar ni ocultar; `min-width: 0` evita que desborde la columna del panel. */
+  .sum {
+    min-width: 0;
   }
   .counter {
     font-weight: 650;
