@@ -1,6 +1,17 @@
-# Spike F0 de APIs de IA: NaN, Anthropic y llavero
+# APIs HTTP de IA: NaN, Anthropic y llavero
 
-> **Estado: SIN VERIFICAR salvo lo que se indica.** Lo único comprobado en esta máquina
+> **Implementación F3:** `ariadna-ai` incluye los backends HTTP de Anthropic y
+> OpenAI-compatible, SSE incremental, salida estructurada, validación de `base_url`, claves en el
+> llavero y alternativa de sesión en memoria. Los tests usan exclusivamente `wiremock`; no se ha
+> llamado a ningún proveedor real porque este equipo no tiene claves de NaN ni de Anthropic.
+> Guardar y recuperar una clave en cada llavero del sistema sigue **SIN VERIFICAR** manualmente.
+
+La revisión pide consentimiento por perfil y endpoint antes de enviar el diff. Si un servidor
+compatible rechaza `response_format: json_schema` con 400/404/422, el backend prueba
+`json_object` y después texto plano; el pipeline valida el JSON y hace un único reintento, por lo
+que dos respuestas inválidas dejan ese bloque como fallido.
+
+> **Estado del comportamiento remoto: SIN VERIFICAR salvo lo que se indica.** Lo único comprobado en esta máquina
 > (2026-12-01) es que `GET https://api.nan.builders/v1/models` **sin clave** responde `401` con
 > cuerpo `{"error":{"message":"Invalid API key.","type":"authentication_error","param":null,"code":"401"}}`.
 > No existe ninguna clave de NaN ni de Anthropic en este PC, ni PAT de Azure DevOps: el resto de
@@ -184,9 +195,8 @@ Todo **SIN VERIFICAR** (no hay clave de Anthropic en este PC).
 
 Fase F3 del plan (§3.3): `crates/ariadna-ai/src/secrets.rs` con el crate `keyring`. Si no hay
 llavero disponible, el error debe ser `AI_KEYRING_UNAVAILABLE` con opción de guardar la clave solo
-en memoria de sesión, nunca en disco. Qué almacén usa cada plataforma (según la documentación del
-crate `keyring`) y qué hay que probar a mano — todo **SIN VERIFICAR** (aquí no se ha ejecutado
-nada, ni se ha compilado):
+en memoria de sesión, nunca en disco. El código y la compilación con `keyring` están cubiertos; el
+acceso real a cada llavero y la persistencia tras reiniciar siguen **SIN VERIFICAR**:
 
 | Plataforma | Almacén esperado | Qué probar a mano | Veredicto |
 |---|---|---|---|
@@ -195,7 +205,7 @@ nada, ni se ha compilado):
 | Linux | Secret Service por D-Bus (GNOME Keyring / KWallet) | Con sesión gráfica y llavero desbloqueado debe funcionar; sin D-Bus (`$DBUS_SESSION_BUS_ADDRESS` vacío) debe salir `AI_KEYRING_UNAVAILABLE`, no un panic ni fichero en disco | SIN VERIFICAR |
 | WSL | Ninguno por defecto (el subsistema no tiene Secret Service) | Esperado: `AI_KEYRING_UNAVAILABLE` + opción de sesión. Comprobar también si algún reenvío de D-Bus desde el anfitrión lo cambia (no se asume) | SIN VERIFICAR |
 
-Pasos manuales cuando exista `secrets.rs` (F3): guardar la clave, reiniciar la app y comprobar que
+Pasos manuales de `secrets.rs`: guardar la clave, reiniciar la app y comprobar que
 la recupera; borrarla desde ajustes; probar el caso sin llavero (Linux sin D-Bus / WSL) y verificar
 que la clave no aparece en `ai-settings.json`, registros, eventos ni errores (criterio de F3).
 

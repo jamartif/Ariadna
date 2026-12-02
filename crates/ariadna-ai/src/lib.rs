@@ -20,6 +20,7 @@
 pub mod backend;
 pub mod commands;
 pub mod env;
+pub mod http;
 pub mod login;
 pub mod models;
 pub mod orchestrator;
@@ -27,13 +28,16 @@ pub mod parse;
 pub mod prompt;
 pub mod provider;
 pub mod resolve;
+pub mod secrets;
 
 pub use backend::{CliBackend, LlmBackend, LlmRequest};
+pub use http::{anthropic::AnthropicBackend, openai_compat::OpenAiCompatBackend, EndpointConfig};
 pub use models::{
     is_valid_model_name, suggested_models, AccountInfo, AccountState, AiContextPolicy, AiError,
     AiSettings, AiSuggestion, Availability, CommitLanguage, CommitOptions, CommitStyle,
-    ConflictOption, ProviderChoice, ProviderId, SuggestionKind, SuggestionStatus, SummaryStyle,
-    DEFAULT_MAX_CONTEXT_BYTES,
+    ConflictOption, HttpEndpoint, JsonMode, ProviderChoice, ProviderId, ReviewBackend,
+    ReviewSettings, SuggestionKind, SuggestionStatus, SummaryStyle, DEFAULT_MAX_CONTEXT_BYTES,
 };
 pub use orchestrator::{Limiter, Orchestrator, Profile, ProfileKind};
 pub use provider::{AiProvider, CallContext, CliProvider, CliProviderConfig};
+pub use secrets::{SecretStore, SessionSecrets, SystemSecrets};

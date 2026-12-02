@@ -30,6 +30,7 @@ use crate::numbered::{number_file, NumberedFile};
 use crate::parse::{parse_file_review, parse_synthesis};
 use crate::prompts::{repair_note, PrMeta, PromptBuilder};
 use crate::tokens::estimate_tokens;
+use crate::{schema_str, Schema};
 
 // --- tipos públicos (los consume src-tauri) --------------------------------------------------
 
@@ -44,6 +45,8 @@ pub enum ReviewError {
     Cancelled,
     /// El backend LLM falló.
     Backend(String),
+    /// Error de configuración del backend que conserva su código estable (`AI_*`).
+    BackendError(AiError),
 }
 
 impl ReviewError {
@@ -54,6 +57,7 @@ impl ReviewError {
             ReviewError::BadOutput(_) => "AI_REVIEW_BAD_OUTPUT",
             ReviewError::Cancelled => "AI_REVIEW_CANCELLED",
             ReviewError::Backend(_) => "AI_REVIEW_BACKEND_FAILED",
+            ReviewError::BackendError(_) => "AI_REVIEW_BACKEND_FAILED",
         }
     }
 }
@@ -78,6 +82,9 @@ impl fmt::Display for ReviewError {
             ),
             ReviewError::Backend(m) => {
                 write!(f, "El backend de IA falló (AI_REVIEW_BACKEND_FAILED): {m}")
+            }
+            ReviewError::BackendError(error) => {
+                write!(f, "El backend de IA falló: {error}")
             }
         }
     }
@@ -306,6 +313,7 @@ pub async fn run(
     // --- 4. Revisar bloque a bloque (§3.4 pasos 5 y 6) ---------------------------
     progress.phase(Phase::Review);
     let system = prompts.system(&ctx.locale);
+    let file_schema = serde_json::from_str(schema_str(Schema::FileReview)).ok();
     let mut comentarios: Vec<ReviewComment> = Vec::new();
     let mut tokens_in: u64 = 0;
     let mut tokens_out: u64 = 0;
@@ -332,7 +340,7 @@ pub async fn run(
         }
 
         let user = prompts.chunk_user(&meta, &ch.files);
-        let raw = match llamar(backend, &user, &system).await {
+        let raw = match llamar(backend, &user, &system, file_schema.as_ref()).await {
             Ok(t) => t,
             Err(ReviewError::Cancelled) => break,
             // Error fatal (sin proveedor, sin sesión, cuota…): todos los
@@ -365,7 +373,7 @@ pub async fn run(
             Ok(v) => Some(v),
             Err(e1) => {
                 let reintento = format!("{user}{}", repair_note(&e1.to_string()));
-                match llamar(backend, &reintento, &system).await {
+                match llamar(backend, &reintento, &system, file_schema.as_ref()).await {
                     Ok(raw2) => {
                         let (tin, tout) = contar_tokens(
                             &reintento,
@@ -483,13 +491,14 @@ pub async fn run(
     let mut parcial = cancelado || bloques_fallidos > 0;
     if !cancelado && total > 1 {
         progress.phase(Phase::Synthesis);
+        let synthesis_schema = serde_json::from_str(schema_str(Schema::ReviewSynthesis)).ok();
         let lista: Vec<FileWalkthrough> = ctx
             .files
             .iter()
             .filter_map(|f| walkthroughs.get(&f.change.path).cloned())
             .collect();
         let user = prompts.synthesis_user(&meta, &lista, &comentarios);
-        match llamar(backend, &user, &system).await {
+        match llamar(backend, &user, &system, synthesis_schema.as_ref()).await {
             Ok(raw) => {
                 let (tin, tout) =
                     contar_tokens(&user, &system, &raw, &mut tokens_in, &mut tokens_out);
@@ -499,7 +508,9 @@ pub async fn run(
                     Err(e1) => {
                         // Un reintento también para la síntesis (§3.6).
                         let reintento = format!("{user}{}", repair_note(&e1.to_string()));
-                        if let Ok(raw2) = llamar(backend, &reintento, &system).await {
+                        if let Ok(raw2) =
+                            llamar(backend, &reintento, &system, synthesis_schema.as_ref()).await
+                        {
                             let (tin, tout) = contar_tokens(
                                 &reintento,
                                 &system,
@@ -603,18 +614,43 @@ pub async fn run(
 
 /// Una llamada al backend con el system y el user prompt; `Cancelled` del
 /// proveedor se trata como cancelación de la revisión (no como error).
-async fn llamar(backend: &dyn LlmBackend, user: &str, system: &str) -> Result<String, ReviewError> {
+async fn llamar(
+    backend: &dyn LlmBackend,
+    user: &str,
+    system: &str,
+    schema: Option<&serde_json::Value>,
+) -> Result<String, ReviewError> {
     backend
         .complete_raw(LlmRequest {
             prompt: user.to_string(),
             system: Some(system.to_string()),
             max_output_bytes: None,
+            schema: schema.cloned(),
         })
         .await
-        .map_err(|e| match e {
+        .map_err(|error| match error {
             AiError::Cancelled => ReviewError::Cancelled,
+            error if es_error_fatal(&error) => ReviewError::BackendError(error),
             otro => ReviewError::Backend(otro.to_string()),
         })
+}
+
+/// Errores que requieren que el usuario cambie la configuración: se conservan para que la
+/// capa Tauri responda con su código exacto (por ejemplo `AI_KEYRING_UNAVAILABLE`).
+fn es_error_fatal(error: &AiError) -> bool {
+    matches!(
+        error,
+        AiError::NotInstalled { .. }
+            | AiError::NotLoggedIn { .. }
+            | AiError::Quota { .. }
+            | AiError::ConsentRequired { .. }
+            | AiError::ProviderDisabled { .. }
+            | AiError::AiDisabled
+            | AiError::NoProviderAvailable { .. }
+            | AiError::KeyringUnavailable { .. }
+            | AiError::ApiKeyMissing { .. }
+            | AiError::InvalidEndpoint(_)
+    )
 }
 
 /// ¿Es este un error fatal para toda la revisión?
@@ -636,6 +672,9 @@ async fn llamar(backend: &dyn LlmBackend, user: &str, system: &str) -> Result<St
 /// `AiError` en `ariadna-ai`, que son la interfaz que ya ve el usuario y por
 /// tanto se mantienen estables.
 fn es_fatal(e: &ReviewError) -> bool {
+    if matches!(e, ReviewError::BackendError(_)) {
+        return true;
+    }
     let ReviewError::Backend(msg) = e else {
         // TooLarge / BadOutput / Cancelled no son errores de configuración.
         return false;
@@ -1513,7 +1552,7 @@ mod tests {
         let err = run(ctx, &backend, &registro, &cancel)
             .await
             .expect_err("error fatal propagado");
-        assert!(matches!(err, ReviewError::Backend(_)));
+        assert!(matches!(err, ReviewError::BackendError(_)));
         assert_eq!(err.code(), "AI_REVIEW_BACKEND_FAILED");
         assert!(err.to_string().contains("no tiene sesión"));
         // No se intentó ningún bloque más tras el error fatal.

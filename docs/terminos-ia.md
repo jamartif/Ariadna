@@ -11,10 +11,11 @@ fecha los términos de Anthropic, OpenAI y GitHub para uso en empresa».
 
 ## 0. Cómo encaja Ariadna (y qué no hace)
 
-Ariadna **no actúa como una app de terceros con claves de API**: lanza el **CLI oficial** en
-nombre del usuario, con la sesión que ese usuario ya tiene en el equipo, y el prompt va por
-stdin. No lee ni guarda credenciales, y **no gestiona planes ni condiciones de cuenta**
-(decisión D14 del spec: uso particular y en empresa, sin despliegue gestionado).
+Ariadna usa el **CLI oficial** en nombre del usuario por defecto, con la sesión que ese usuario ya
+tiene en el equipo, y el prompt va por stdin. La revisión de PR puede usar además un **modo API
+opcional** (Anthropic u OpenAI-compatible) con una clave del propio usuario guardada en el llavero
+del sistema. En ese modo el contrato aplica entre la cuenta de API del usuario y el proveedor; el
+modo CLI sigue aplicando el contrato de la cuenta con la que esté logueado el CLI.
 
 Consecuencia práctica: **el contrato que aplica es el de la cuenta con la que está logueado
 el CLI**, no uno entre Ariadna y el proveedor. Por eso el perfil **Empresa** de Ariadna
@@ -182,7 +183,8 @@ contenido no se ha podido leer**, así que no afirmamos nada sobre el detalle de
 ## 6. Lo que Ariadna garantiza (y lo que no)
 
 **Garantiza** (con pruebas en el repositorio): lanza el CLI oficial, prompt por stdin, entorno
-por lista blanca, sin claves de API (las borra), consentimiento por perfil y proveedor,
+por lista blanca (el modo CLI borra variables de clave heredadas), consentimiento por perfil y
+proveedor, y en el modo API guarda la clave en el llavero del sistema,
  vista previa, exclusión de `.env*`/`*.pem`/`id_*`/`*.key`/`*.pfx`, redacción de secretos y
  que la IA **solo propone**.
 

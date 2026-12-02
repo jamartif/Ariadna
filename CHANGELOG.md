@@ -18,6 +18,11 @@ usa [versionado semántico](https://semver.org/lang/es/).
 - **Ayuda del PAT de Azure DevOps** con los permisos `Build (Read)` y `Work Items (Read)`.
 - **Guion de verificación de Azure DevOps** y pruebas de accesibilidad y rendimiento con fixtures
   sintéticos. La verificación contra un Azure DevOps real sigue **pendiente** (sin verificar).
+- **Backend HTTP de revisión (F3, Rust)**: Anthropic Messages y OpenAI-compatible/NaN con SSE,
+  esquema JSON, cancelación de la petición en vuelo, listado de modelos y endpoints locales sin
+  clave. Las claves se leen del llavero del sistema o de un almacén solo de sesión; nunca se guardan
+  en `ai-settings.json` ni aparecen en errores. Los tests usan servidores simulados y no llaman a
+  proveedores reales.
 
 ### Cambiado
 - **CI**: `rust-ok`, `ui-ok` y «E2E y visual» se ejecutan en todos los pull requests, también en los

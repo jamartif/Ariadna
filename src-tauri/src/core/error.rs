@@ -22,7 +22,7 @@ pub struct ApiError {
 pub type ApiResult<T> = Result<T, ApiError>;
 
 /// Todos los códigos del contrato (para tests y documentación).
-pub const ALL_CODES: [&str; 57] = [
+pub const ALL_CODES: [&str; 61] = [
     "MERGE_CONFLICTS",
     "CONFLICTS_PENDING",
     "CONFLICT_MARKERS_REMAIN",
@@ -74,6 +74,10 @@ pub const ALL_CODES: [&str; 57] = [
     "AI_REVIEW_TOO_LARGE",
     "AI_REVIEW_PARTIAL",
     "AI_REVIEW_STALE",
+    "AI_KEYRING_UNAVAILABLE",
+    "AI_API_KEY_MISSING",
+    "AI_ENDPOINT_INVALID",
+    "AI_HTTP",
     "POLICY",
     "RATE_LIMITED",
     "NOT_FOUND",
@@ -83,7 +87,7 @@ pub const ALL_CODES: [&str; 57] = [
 ];
 
 /// Códigos `AI_*` del contrato (los produce [`From<AiError>`] y el servicio de IA).
-pub const AI_CODES: [&str; 16] = [
+pub const AI_CODES: [&str; 20] = [
     "AI_DISABLED",
     "AI_NOT_INSTALLED",
     "AI_NOT_LOGGED_IN",
@@ -101,6 +105,10 @@ pub const AI_CODES: [&str; 16] = [
     "AI_REVIEW_TOO_LARGE",
     "AI_REVIEW_PARTIAL",
     "AI_REVIEW_STALE",
+    "AI_KEYRING_UNAVAILABLE",
+    "AI_API_KEY_MISSING",
+    "AI_ENDPOINT_INVALID",
+    "AI_HTTP",
 ];
 
 impl ApiError {
@@ -286,6 +294,10 @@ impl From<AiError> for ApiError {
                 ("RATE_LIMITED", Some(retry_after_secs.to_string()))
             }
             AiError::Io(d) => ("IO", non_empty(d)),
+            AiError::KeyringUnavailable { detail } => ("AI_KEYRING_UNAVAILABLE", non_empty(detail)),
+            AiError::ApiKeyMissing { endpoint } => ("AI_API_KEY_MISSING", non_empty(endpoint)),
+            AiError::InvalidEndpoint(detail) => ("AI_ENDPOINT_INVALID", non_empty(detail)),
+            AiError::Http { status, detail } => ("AI_HTTP", Some(format!("{status}: {detail}"))),
         };
         Self {
             code: code.to_owned(),

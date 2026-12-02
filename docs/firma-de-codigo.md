@@ -30,8 +30,8 @@ La firma acredita que el binario procede de una compilación automática de este
 En la práctica:
 
 - **Git:** las operaciones de red (fetch, pull, push, clonar, pull requests) las ejecuta el `git` del sistema contra los remotos que el usuario configura. Ariadna no envía nada por su cuenta.
-- **IA (opcional y desactivada hasta que el usuario la activa):** al pulsar «Generar con IA» se envía al CLI oficial elegido (Claude, Codex o Copilot) el diff preparado y los últimos asuntos de commit, para proponer un mensaje. Nunca se envía nada sin esa acción. Cada proveedor aplica su propia política; Ariadna no guarda ni registra tokens.
-- **Credenciales:** Ariadna no almacena tokens. Los PAT se entregan a `git` en memoria mediante un `GIT_ASKPASS` temporal que se borra al terminar.
+- **IA (opcional y desactivada hasta que el usuario la activa):** al pulsar «Generar con IA» se envía al CLI oficial elegido el contexto indicado; la revisión de PR permite además un endpoint HTTP configurado. Nunca se envía nada sin esa acción. Cada proveedor aplica su propia política.
+- **Credenciales:** los PAT se entregan a `git` en memoria mediante un `GIT_ASKPASS` temporal que se borra al terminar. Las claves de API de la revisión HTTP se guardan en el llavero del sistema, no en la configuración ni en los registros.
 - **Telemetría:** no existe. No hay analítica, ni informes de fallos automáticos, ni comprobación de actualizaciones.
 
 ## Cómo verificar una descarga

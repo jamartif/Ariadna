@@ -58,6 +58,9 @@ pub struct Profile {
     pub enabled: BTreeSet<ProviderId>,
     /// Proveedores para los que el usuario ya aceptó el diálogo de consentimiento.
     pub consent: BTreeSet<ProviderId>,
+    /// Endpoints HTTP para los que el usuario ya aceptó enviar el contexto en este perfil.
+    #[serde(default)]
+    pub review_consent: BTreeSet<String>,
     pub max_context_bytes: usize,
     /// Directorio de configuración aislado por proveedor (si el proveedor lo permite).
     pub config_dirs: BTreeMap<ProviderId, PathBuf>,
@@ -82,6 +85,7 @@ impl Profile {
             kind,
             enabled,
             consent: BTreeSet::new(),
+            review_consent: BTreeSet::new(),
             max_context_bytes: DEFAULT_MAX_CONTEXT_BYTES,
             config_dirs: BTreeMap::new(),
             isolated: None,
@@ -116,6 +120,14 @@ impl Profile {
 
     pub fn revoke_consent(&mut self, p: ProviderId) {
         self.consent.remove(&p);
+    }
+
+    pub fn has_review_consent(&self, endpoint_id: &str) -> bool {
+        self.review_consent.contains(endpoint_id)
+    }
+
+    pub fn grant_review_consent(&mut self, endpoint_id: &str) {
+        self.review_consent.insert(endpoint_id.to_owned());
     }
 
     /// Habilitado **y** con consentimiento.

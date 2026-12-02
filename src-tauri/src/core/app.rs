@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use ariadna_ai::SessionSecrets;
 use ariadna_git::{
     find_git, recents, repo_key, GitCliEngine, GitInstall, GitRunner, LocatorOptions,
     RecentRepository, RecentStore, RepoKey, RepositorySession, SessionEventKind,
@@ -114,6 +115,8 @@ pub(crate) struct Inner {
     /// `ai_review_pull_request` lo usa en lugar de construir el `CliBackend`.
     #[cfg(test)]
     pub(crate) review_backend: Mutex<Option<Arc<dyn ariadna_ai::LlmBackend>>>,
+    /// Claves que el usuario aceptó conservar solo hasta cerrar Ariadna.
+    pub(crate) review_session_secrets: Arc<SessionSecrets>,
     next_tab: AtomicU64,
     /// ¿Ventana con el foco? El sondeo de respaldo solo corre enfocado.
     focused: Arc<AtomicBool>,
@@ -293,6 +296,7 @@ impl AppCore {
                 pr_review: super::pr_review_store::PrReviewStore::new(config.data_dir.clone()),
                 #[cfg(test)]
                 review_backend: Mutex::new(None),
+                review_session_secrets: Arc::new(SessionSecrets::new()),
                 next_tab: AtomicU64::new(1),
                 focused: Arc::new(AtomicBool::new(true)),
                 watch_notice_sent: Arc::new(AtomicBool::new(false)),

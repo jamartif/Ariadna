@@ -61,6 +61,7 @@ fn req(prompt: &str, system: Option<&str>) -> LlmRequest {
         prompt: prompt.into(),
         system: system.map(String::from),
         max_output_bytes: None,
+        schema: None,
     }
 }
 

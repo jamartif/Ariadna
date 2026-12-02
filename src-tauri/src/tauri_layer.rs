@@ -575,6 +575,26 @@ async fn ai_update_settings(core: State<'_, AppCore>, patch: AiSettingsPatch) ->
 }
 
 #[tauri::command]
+async fn ai_set_api_key(
+    core: State<'_, AppCore>,
+    profile: String,
+    endpoint_id: String,
+    key: String,
+) -> Cmd<bool> {
+    core.ai_set_api_key(&profile, &endpoint_id, &key)
+}
+
+#[tauri::command]
+async fn ai_set_session_api_key(
+    core: State<'_, AppCore>,
+    profile: String,
+    endpoint_id: String,
+    key: String,
+) -> Cmd<bool> {
+    core.ai_set_session_api_key(&profile, &endpoint_id, &key)
+}
+
+#[tauri::command]
 async fn ai_preview_context(
     core: State<'_, AppCore>,
     tab_id: String,
@@ -1262,6 +1282,8 @@ pub fn run() {
             get_cli_status,
             ai_state,
             ai_update_settings,
+            ai_set_api_key,
+            ai_set_session_api_key,
             ai_preview_context,
             ai_generate_commit_message,
             ai_cancel,

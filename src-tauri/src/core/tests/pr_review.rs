@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ariadna_ai::resolve::SearchEnv;
-use ariadna_ai::{AiError, LlmBackend, LlmRequest};
+use ariadna_ai::{
+    AiError, HttpEndpoint, JsonMode, LlmBackend, LlmRequest, ReviewBackend, ReviewSettings,
+};
 use ariadna_hosting::{
     Capabilities, CheckStatus, CompleteOptions, FilePatch, FileStatus, HostingError, HostingResult,
     ListQuery, MergeStatus, MergeStrategy, NewPullRequest, NewThread, PolicyCheck, PrCommit,
@@ -25,6 +27,7 @@ use crate::core::api::{
     AiReviewEvent, AiReviewEventKind, AiReviewPhase, AiReviewVerdict, AiReviewWalkthroughStatus,
 };
 use crate::core::pr_ops::PrReviewExtras;
+use crate::core::pr_review_ops::{review_error, selected_http_endpoint};
 use crate::core::{PrProviderFactory, StoredReport};
 
 // --- dobles -----------------------------------------------------------------------------------
@@ -38,6 +41,25 @@ fn cambio(path: &str) -> PrFileChange {
         additions: Some(1),
         deletions: Some(1),
         binary: false,
+    }
+}
+
+fn http_review_settings() -> ariadna_ai::ReviewSettings {
+    use ariadna_ai::{HttpEndpoint, JsonMode, ReviewBackend, ReviewSettings};
+    ReviewSettings {
+        backend: ReviewBackend::OpenAiCompat,
+        endpoints: vec![HttpEndpoint {
+            id: "nan".into(),
+            label: "NaN".into(),
+            backend: ReviewBackend::OpenAiCompat,
+            base_url: "https://api.nan.builders/v1".into(),
+            model: "modelo".into(),
+            requires_api_key: false,
+            json_mode: JsonMode::Schema,
+            max_output_tokens: 512,
+        }],
+        active_endpoint: Some("nan".into()),
+        ..ReviewSettings::default()
     }
 }
 
@@ -715,4 +737,83 @@ async fn el_informe_se_guarda_con_la_envoltura_del_store() {
     let stored: StoredReport = serde_json::from_str(&texto).unwrap();
     assert_eq!(stored.report.pr_id, 5);
     assert_eq!(stored.report.comments.len(), 12);
+}
+
+#[tokio::test]
+async fn el_camino_http_pide_consentimiento_antes_de_enviar_nada() {
+    let files = vec![grande(0, 20)];
+    let s = setup(files, LlmCfg::default()).await;
+    s.env
+        .core
+        .ai_update_settings(crate::core::api::AiSettingsPatch {
+            review: Some(http_review_settings()),
+            ..crate::core::api::AiSettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    s.env.prompter.reject_all();
+    let error = s
+        .env
+        .core
+        .ai_review_pull_request(&s.tab, 5, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "AI_CONSENT_REQUIRED");
+    assert_eq!(
+        s.llm.llamadas.load(Ordering::Relaxed),
+        0,
+        "no se llamó al backend"
+    );
+    assert_eq!(s.env.prompter.count(), 1);
+    assert!(s.env.prompter.last().title.contains("NaN"));
+}
+
+#[test]
+fn un_error_del_llavero_conserva_su_codigo_en_la_revision() {
+    let api = review_error(ariadna_review::ReviewError::BackendError(
+        AiError::KeyringUnavailable {
+            detail: "llavero bloqueado".into(),
+        },
+    ));
+    assert_eq!(api.code, "AI_KEYRING_UNAVAILABLE");
+}
+
+#[test]
+fn el_endpoint_http_activo_se_valida_antes_de_revisar() {
+    let mut settings = ReviewSettings::default();
+    assert!(selected_http_endpoint(&settings).unwrap().is_none());
+
+    settings.backend = ReviewBackend::OpenAiCompat;
+    assert!(matches!(
+        selected_http_endpoint(&settings),
+        Err(AiError::InvalidEndpoint(_))
+    ));
+
+    let endpoint = HttpEndpoint {
+        id: "nan".into(),
+        label: "NaN".into(),
+        backend: ReviewBackend::OpenAiCompat,
+        base_url: "http://api.nan.builders/v1".into(),
+        model: "modelo".into(),
+        requires_api_key: true,
+        json_mode: JsonMode::Schema,
+        max_output_tokens: 512,
+    };
+    settings.endpoints = vec![endpoint.clone()];
+    settings.active_endpoint = Some("nan".into());
+    assert!(matches!(
+        selected_http_endpoint(&settings),
+        Err(AiError::InvalidEndpoint(_))
+    ));
+
+    settings.endpoints[0].base_url = "https://api.nan.builders/v1".into();
+    let mut esperado = endpoint;
+    esperado.base_url = "https://api.nan.builders/v1".into();
+    assert_eq!(selected_http_endpoint(&settings).unwrap(), Some(esperado));
+
+    settings.backend = ReviewBackend::Anthropic;
+    assert!(matches!(
+        selected_http_endpoint(&settings),
+        Err(AiError::InvalidEndpoint(_))
+    ));
 }

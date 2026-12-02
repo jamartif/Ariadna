@@ -15,11 +15,13 @@ Ariadna es una aplicación de escritorio: todo el trabajo (leer repositorios, ca
 Solo cuando tú lo pides:
 
 - **Operaciones de Git** (fetch, pull, push, clonar, pull requests): las ejecuta el `git` de tu sistema contra los remotos que tú has configurado. El proveedor de ese remoto (GitHub, Azure DevOps, GitLab, Bitbucket…) aplica su propia política.
-- **IA opcional:** al pulsar «Generar con IA» se envía al CLI oficial que hayas elegido (Claude, Codex o Copilot) el diff preparado y los últimos asuntos de commit, para proponer un mensaje. Está desactivada hasta que la enciendas y requiere consentimiento. Cada proveedor aplica sus propios términos; Ariadna no guarda ni registra credenciales.
+- **IA opcional:** al pulsar «Generar con IA» se envía al CLI oficial que hayas elegido (Claude, Codex o Copilot) el contexto indicado en la interfaz. La revisión de PR también permite un endpoint HTTP de Anthropic u OpenAI-compatible; en ese caso el contexto va directamente de Ariadna a la URL configurada. Está desactivada hasta que la enciendas y requiere consentimiento. Cada proveedor aplica sus propios términos.
 
 ## Credenciales
 
-Ariadna **no almacena tokens ni contraseñas**. Los PAT se entregan a `git` en memoria mediante un `GIT_ASKPASS` temporal que se elimina al terminar, y nunca se escriben en logs ni en la configuración de la aplicación.
+Ariadna **no almacena PAT ni contraseñas en su configuración**. Los PAT de Git se entregan en memoria mediante un `GIT_ASKPASS` temporal que se elimina al terminar.
+
+Las claves de API que el usuario introduzca para un endpoint de revisión HTTP se guardan en el **llavero del sistema** (Keychain, Credential Manager o Secret Service), nunca en `ai-settings.json`. Si no hay llavero disponible puede elegirse una clave válida solo para la sesión, que se borra al cerrar Ariadna. Las claves no se escriben en logs, eventos ni errores.
 
 ## Menores
 
