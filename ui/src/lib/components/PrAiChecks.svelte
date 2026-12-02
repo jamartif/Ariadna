@@ -3,14 +3,20 @@
   import { t, tn, type MessageKey } from '$lib/i18n';
   import type { IconName } from '$lib/components/icons';
   import { CHECK_ICON, CHECK_LABEL, CHECK_TONE, type Tone } from '$lib/util/pr';
+  import { resumirPoliticas } from '$lib/util/checksSummary';
+  import Icon from './Icon.svelte';
   import PrBadge from './PrBadge.svelte';
 
   /**
    * Veredicto de checks (§5.2) en tres grupos claramente separados: Azure DevOps
    * (autoritativo: políticas y builds), validaciones de Ariadna y opinión de la IA.
    * La parte de la IA nunca se presenta como estado del servidor.
+   *
+   * Las políticas de Azure DevOps no se listan una a una (la pestaña «Resumen» ya pinta la
+   * lista completa): aquí solo un conteo compacto, las bloqueantes pendientes y un enlace
+   * «Ver en Resumen» (`onview`) que cambia a esa pestaña.
    */
-  let { checks }: { checks: AiReviewCheckVerdict } = $props();
+  let { checks, onview }: { checks: AiReviewCheckVerdict; onview: () => void } = $props();
 
   const LOCAL_TONE: Record<AiReviewLocalCheck['status'], Tone> = { pass: 'success', fail: 'danger', pending: 'warning', unknown: 'muted' };
   const LOCAL_ICON: Record<AiReviewLocalCheck['status'], IconName> = { pass: 'circle-check', fail: 'circle-alert', pending: 'clock', unknown: 'minus' };
@@ -32,6 +38,19 @@
 
   const buildIcon = (b: AiReviewBuild): IconName => CHECK_ICON[b.status];
   const buildTone = (b: AiReviewBuild): Tone => CHECK_TONE[b.status];
+
+  // Resumen compacto de políticas: «3 políticas · todas en verde» o «4 políticas · 1 en rojo, 2 en curso».
+  const resumen = $derived(resumirPoliticas(checks.azure));
+  const resumenTexto = $derived.by(() => {
+    const partes: string[] = [];
+    if (resumen.ko > 0) partes.push(tn('pr.aiReview.checks.koCount', resumen.ko));
+    if (resumen.enCurso > 0) partes.push(tn('pr.aiReview.checks.pendingCount', resumen.enCurso));
+    if (partes.length === 0) partes.push(t('pr.aiReview.checks.allGreen'));
+    return `${tn('pr.aiReview.checks.polCount', resumen.total)} · ${partes.join(', ')}`;
+  });
+  const resumenTone = $derived(resumen.ko > 0 ? 'danger' : resumen.enCurso > 0 ? 'warning' : 'success');
+  const resumenIcon = $derived(resumen.ko > 0 ? 'circle-alert' : resumen.enCurso > 0 ? 'clock' : 'circle-check');
+  const resumenLabel = $derived(t(resumen.ko > 0 ? 'pr.check.failing' : resumen.enCurso > 0 ? 'pr.check.pending' : 'pr.check.passing'));
 </script>
 
 <section class="blk" aria-labelledby="pr-ai-h-checks">
@@ -44,13 +63,20 @@
     <p class="gtitle">{t('pr.aiReview.checks.azure')}</p>
     <p class="hint">{t('pr.aiReview.checks.azureHint')}</p>
     <ul>
-      {#each checks.azure as p, i (i)}
-        <li>
-          <PrBadge tone={CHECK_TONE[p.status]} icon={CHECK_ICON[p.status]} label={t(CHECK_LABEL[p.status])} />
-          <span class="name">{p.name}</span>
-          {#if p.blocking === true}<span class="tag">{t('pr.check.blocking')}</span>{/if}
+      {#if checks.azure.length > 0}
+        <li data-testid="pr-ai-checks-azure-summary">
+          <PrBadge tone={resumenTone} icon={resumenIcon} label={resumenLabel} />
+          <span>{resumenTexto}</span>
+          <button type="button" class="btn btn-sm" data-testid="pr-ai-checks-view-summary" onclick={onview}>
+            <Icon name="list" size={13} />{t('pr.aiReview.checks.viewSummary')}
+          </button>
         </li>
-      {/each}
+        {#if resumen.bloqueantes.length > 0}
+          <li data-testid="pr-ai-checks-azure-blocking">
+            {t('pr.aiReview.checks.azureBlockingNames', { names: resumen.bloqueantes.join(', ') })}
+          </li>
+        {/if}
+      {/if}
       {#each checks.builds as b (b.id)}
         <li>
           <PrBadge tone={buildTone(b)} icon={buildIcon(b)} label={t(CHECK_LABEL[b.status])} />
@@ -141,13 +167,6 @@
   }
   .name {
     font-weight: 600;
-  }
-  .tag {
-    padding: 0 6px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--pill);
-    font-size: var(--text-2xs);
-    color: var(--text-muted);
   }
   .muted {
     color: var(--text-muted);

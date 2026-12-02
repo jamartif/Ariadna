@@ -6,7 +6,11 @@
   "required": ["schemaVersion", "summary", "riskLevel", "intentMatches", "intentNotes", "walkthroughGroups", "missingTests", "highlights"],
   "properties": {
     "schemaVersion": { "const": 1 },
-    "summary": { "type": "string", "maxLength": 1500 },
+    "summary": {
+      "type": "string",
+      "maxLength": 1500,
+      "description": "Resumen funcional del cambio para quien usa la app o el servicio: entre 2 y 4 frases en texto plano, sin listas ni markdown. Si la PR declara work items o un objetivo en la descripción, una frase dice si el cambio lo cumple. No enumeres ficheros ni resumas el diff. (maxLength es el techo de validación del pipeline, no la longitud objetivo.)"
+    },
     "riskLevel": { "enum": ["low", "medium", "high"] },
     "intentMatches": { "enum": ["yes", "partial", "no", "unknown"] },
     "intentNotes": { "type": "string" },

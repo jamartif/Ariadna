@@ -97,6 +97,16 @@ describe('Revisar con IA: panel del informe (alpha.18)', () => {
     expect(header).toHaveTextContent('No pasa');
     expect(header).toHaveTextContent('cli:claude');
 
+    // Resumen funcional en la cabecera: bloque propio bajo el título, con texto
+    // (no truncado a nada), fuera de cualquier <details> y por delante del
+    // walkthrough técnico.
+    const sum = screen.getByTestId('pr-ai-review-summary');
+    expect(sum).toHaveTextContent('quien revisa puede pedir un informe de la PR');
+    expect(sum.closest('details')).toBeNull();
+    expect((header.compareDocumentPosition(sum) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    const walk = screen.getByTestId('pr-ai-review-walkthrough');
+    expect((sum.compareDocumentPosition(walk) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+
     // Walkthrough: 12 ficheros agrupados por área.
     expect(screen.getAllByTestId('pr-ai-review-file')).toHaveLength(12);
     expect(screen.getAllByTestId('pr-ai-review-group')).toHaveLength(4);
@@ -112,11 +122,23 @@ describe('Revisar con IA: panel del informe (alpha.18)', () => {
     // Checks en grupos claramente separados: Azure DevOps (autoritativo) y opinión de la IA.
     const azure = screen.getByTestId('pr-ai-checks-azure');
     expect(azure).toHaveTextContent('Azure DevOps (autoritativo)');
-    expect(within(azure).getByText('Build')).toBeInTheDocument();
+    // Las políticas no se listan una a una (la lista completa vive en la pestaña «Resumen»):
+    // solo el resumen compacto y la bloqueante que no está en verde.
+    const resumen = within(azure).getByTestId('pr-ai-checks-azure-summary');
+    expect(resumen).toHaveTextContent('2 políticas');
+    expect(resumen).toHaveTextContent('1 en curso');
+    expect(within(azure).getByTestId('pr-ai-checks-azure-blocking')).toHaveTextContent('Revisores mínimos');
+    expect(within(azure).queryByText('Build')).toBeNull();
     const aiChecks = screen.getByTestId('pr-ai-checks-ai');
     expect(aiChecks).toHaveTextContent('Opinión de la IA');
     expect(aiChecks).toHaveTextContent('1 hallazgo bloqueante (crítico o importante)');
     expect(within(screen.getByTestId('pr-ai-checks-local')).getByText('Código sin tests')).toBeInTheDocument();
+
+    // «Ver en Resumen» cambia a la pestaña Resumen, que sí lista las políticas completas.
+    await userEvent.click(within(azure).getByTestId('pr-ai-checks-view-summary'));
+    expect(ctx.pr.view).toBe('overview');
+    expect(screen.getByRole('tab', { name: 'Resumen' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Comentarios resueltos')).toBeInTheDocument();
 
     // El informe que produce el mock cumple el contrato de prReviewTypes.ts.
     const errs = check(aiReviewReport, aiReviewOf(ctx.tab).report);
