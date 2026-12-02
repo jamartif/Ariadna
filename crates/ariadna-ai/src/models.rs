@@ -5,9 +5,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// Tope de contexto por defecto (spec §5.1): 100 000 bytes.
 pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 100_000;
+
+/// Tope de salida por defecto de una llamada HTTP de revisión.
+pub const DEFAULT_HTTP_MAX_OUTPUT_TOKENS: u32 = 8_192;
 
 /// Proveedor concreto de IA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -352,6 +356,14 @@ pub enum AiError {
     RateLimited { retry_after_secs: u64 },
     #[error("Error de E/S: {0}")]
     Io(String),
+    #[error("No se puede acceder al llavero del sistema: {detail}")]
+    KeyringUnavailable { detail: String },
+    #[error("Falta la clave de API del endpoint «{endpoint}» en el llavero.")]
+    ApiKeyMissing { endpoint: String },
+    #[error("Configuración del endpoint de IA no válida: {0}")]
+    InvalidEndpoint(String),
+    #[error("El endpoint de IA respondió con HTTP {status}: {detail}")]
+    Http { status: u16, detail: String },
 }
 
 /// Política de tamaño del contexto. Si se supera, **no se llama al CLI**.
@@ -423,6 +435,9 @@ pub struct AiSettings {
     pub claude_model: Option<String>,
     pub codex_model: Option<String>,
     pub copilot_model: Option<String>,
+    /// Backend HTTP opcional de la revisión. Los datos antiguos de `ai-settings.json` no
+    /// tenían este campo y siguen cargando con el CLI como valor por defecto.
+    pub review: ReviewSettings,
 }
 
 impl Default for AiSettings {
@@ -437,6 +452,194 @@ impl Default for AiSettings {
             claude_model: None,
             codex_model: None,
             copilot_model: None,
+            review: ReviewSettings::default(),
+        }
+    }
+}
+
+/// Backend elegido para generar los bloques de una revisión.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewBackend {
+    #[default]
+    Cli,
+    Anthropic,
+    OpenAiCompat,
+}
+
+impl ReviewBackend {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ReviewBackend::Cli => "CLI",
+            ReviewBackend::Anthropic => "Anthropic",
+            ReviewBackend::OpenAiCompat => "OpenAI-compatible",
+        }
+    }
+}
+
+/// Qué formato de salida estructurada admite un endpoint compatible con OpenAI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JsonMode {
+    Schema,
+    #[default]
+    Object,
+    None,
+}
+
+/// Un endpoint HTTP que el usuario puede seleccionar para la revisión.
+///
+/// `base_url` se valida antes de construir el cliente de red: HTTPS, o HTTP solo para
+/// loopback. La clave no forma parte de este tipo: vive en `secrets.rs` y en el llavero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpEndpoint {
+    pub id: String,
+    pub label: String,
+    pub backend: ReviewBackend,
+    pub base_url: String,
+    pub model: String,
+    /// Endpoints locales (Ollama/LM Studio) pueden no pedir autenticación.
+    #[serde(default = "default_requires_api_key")]
+    pub requires_api_key: bool,
+    #[serde(default)]
+    pub json_mode: JsonMode,
+    #[serde(default = "default_http_max_output_tokens")]
+    pub max_output_tokens: u32,
+}
+
+fn default_http_max_output_tokens() -> u32 {
+    DEFAULT_HTTP_MAX_OUTPUT_TOKENS
+}
+
+fn default_requires_api_key() -> bool {
+    true
+}
+
+impl HttpEndpoint {
+    /// Valida los campos que pueden llegar de un JSON editado a mano. Nunca devuelve la
+    /// clave: este tipo no la contiene.
+    pub fn validate(&self) -> Result<(), AiError> {
+        if self.id.trim().is_empty() || self.id.len() > 64 {
+            return Err(AiError::InvalidEndpoint(
+                "el identificador del endpoint debe tener entre 1 y 64 caracteres".into(),
+            ));
+        }
+        if self.label.trim().is_empty() || self.label.len() > 80 {
+            return Err(AiError::InvalidEndpoint(
+                "la etiqueta del endpoint debe tener entre 1 y 80 caracteres".into(),
+            ));
+        }
+        if !matches!(
+            self.backend,
+            ReviewBackend::Anthropic | ReviewBackend::OpenAiCompat
+        ) {
+            return Err(AiError::InvalidEndpoint(
+                "un endpoint HTTP debe ser Anthropic u OpenAI-compatible".into(),
+            ));
+        }
+        if !is_valid_model_name(&self.model) {
+            return Err(AiError::InvalidEndpoint(
+                "el modelo contiene caracteres no permitidos".into(),
+            ));
+        }
+        if !(1..=DEFAULT_HTTP_MAX_OUTPUT_TOKENS * 8).contains(&self.max_output_tokens) {
+            return Err(AiError::InvalidEndpoint(
+                "el máximo de tokens de salida está fuera de rango".into(),
+            ));
+        }
+        let url = Url::parse(self.base_url.trim()).map_err(|_| {
+            AiError::InvalidEndpoint("la dirección base del endpoint no es una URL válida".into())
+        })?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(AiError::InvalidEndpoint(
+                "la dirección no puede incluir usuario ni contraseña".into(),
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(AiError::InvalidEndpoint(
+                "la dirección base no puede incluir consulta ni fragmento".into(),
+            ));
+        }
+        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        match url.scheme() {
+            "https" => Ok(()),
+            "http" if loopback => Ok(()),
+            "http" => Err(AiError::InvalidEndpoint(
+                "HTTP solo se permite para localhost; un endpoint remoto debe usar HTTPS".into(),
+            )),
+            _ => Err(AiError::InvalidEndpoint(
+                "el endpoint debe usar HTTPS".into(),
+            )),
+        }
+    }
+
+    /// URL base sin la barra final, ya validada.
+    pub fn normalized_base_url(&self) -> Result<Url, AiError> {
+        self.validate()?;
+        let mut url = Url::parse(self.base_url.trim()).map_err(|_| {
+            AiError::InvalidEndpoint("la dirección base del endpoint no es válida".into())
+        })?;
+        if url.path() != "/" {
+            let path = url.path().trim_end_matches('/').to_owned();
+            url.set_path(&path);
+        }
+        Ok(url)
+    }
+}
+
+/// Ajustes de la revisión HTTP. Se guardan junto a `AiSettings`, sin claves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReviewSettings {
+    pub backend: ReviewBackend,
+    pub endpoints: Vec<HttpEndpoint>,
+    pub active_endpoint: Option<String>,
+    pub max_input_tokens_per_call: u32,
+    pub max_total_input_tokens: u32,
+    pub max_files: u32,
+    pub concurrency: u8,
+}
+
+impl Default for ReviewSettings {
+    fn default() -> Self {
+        Self {
+            backend: ReviewBackend::Cli,
+            endpoints: Vec::new(),
+            active_endpoint: None,
+            max_input_tokens_per_call: 60_000,
+            max_total_input_tokens: 400_000,
+            max_files: 150,
+            concurrency: 3,
+        }
+    }
+}
+
+impl ReviewSettings {
+    /// Normaliza lo leído del disco y descarta endpoints inválidos o duplicados.
+    pub fn sanitize(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        self.endpoints.retain_mut(|endpoint| {
+            endpoint.id = endpoint.id.trim().to_owned();
+            endpoint.label = endpoint.label.trim().to_owned();
+            endpoint.base_url = endpoint.base_url.trim().trim_end_matches('/').to_owned();
+            endpoint.model = endpoint.model.trim().to_owned();
+            endpoint.validate().is_ok() && seen.insert(endpoint.id.clone())
+        });
+        self.max_input_tokens_per_call = self.max_input_tokens_per_call.clamp(1_000, 200_000);
+        self.max_total_input_tokens = self
+            .max_total_input_tokens
+            .clamp(self.max_input_tokens_per_call, 2_000_000);
+        self.max_files = self.max_files.clamp(1, 500);
+        self.concurrency = self.concurrency.clamp(1, 8);
+        if self
+            .active_endpoint
+            .as_deref()
+            .is_some_and(|id| !self.endpoints.iter().any(|endpoint| endpoint.id == id))
+            || self.endpoints.is_empty() && self.backend != ReviewBackend::Cli
+        {
+            self.active_endpoint = None;
+            self.backend = ReviewBackend::Cli;
         }
     }
 }
@@ -515,6 +718,7 @@ impl AiSettings {
                 .map(str::to_owned);
             *slot = keep;
         }
+        self.review.sanitize();
     }
 
     /// Carga los ajustes; si el fichero no existe devuelve los valores por defecto.
@@ -581,6 +785,59 @@ mod tests {
         assert!(suggested_models(ProviderId::Copilot).contains(&"auto"));
         // Codex no publica alias: queda el campo de texto.
         assert!(suggested_models(ProviderId::Codex).is_empty());
+    }
+
+    #[test]
+    fn un_endpoint_remoto_solo_admite_https() {
+        let mut endpoint = HttpEndpoint {
+            id: "nan".into(),
+            label: "NaN".into(),
+            backend: ReviewBackend::OpenAiCompat,
+            base_url: "http://api.nan.builders/v1".into(),
+            model: "modelo".into(),
+            requires_api_key: true,
+            json_mode: JsonMode::Object,
+            max_output_tokens: 512,
+        };
+        assert!(matches!(
+            endpoint.validate(),
+            Err(AiError::InvalidEndpoint(_))
+        ));
+        endpoint.base_url = "https://api.nan.builders/v1".into();
+        assert!(endpoint.validate().is_ok());
+        endpoint.base_url = "http://localhost:11434/v1".into();
+        assert!(endpoint.validate().is_ok());
+        endpoint.base_url = "http://127.0.0.1:8080/v1".into();
+        assert!(endpoint.validate().is_ok());
+        endpoint.base_url = "https://user:pass@example.com/v1".into();
+        assert!(endpoint.validate().is_err());
+        endpoint.base_url = "https://example.com/v1?token=x".into();
+        assert!(endpoint.validate().is_err());
+    }
+
+    #[test]
+    fn los_ajustes_antiguos_siguen_cargando_y_el_endpoint_se_normaliza() {
+        let old = r#"{"enabled":true,"provider":"auto","maxContextBytes":100000}"#;
+        let mut settings: AiSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings.review, ReviewSettings::default());
+        settings.review.endpoints.push(HttpEndpoint {
+            id: "nan".into(),
+            label: "NaN".into(),
+            backend: ReviewBackend::OpenAiCompat,
+            base_url: "https://api.nan.builders/v1/".into(),
+            model: "modelo".into(),
+            requires_api_key: true,
+            json_mode: JsonMode::Object,
+            max_output_tokens: 512,
+        });
+        settings.review.active_endpoint = Some("nan".into());
+        settings.review.backend = ReviewBackend::OpenAiCompat;
+        settings.sanitize();
+        assert_eq!(
+            settings.review.endpoints[0].base_url,
+            "https://api.nan.builders/v1"
+        );
+        assert_eq!(settings.review.active_endpoint.as_deref(), Some("nan"));
     }
 
     fn sample() -> AiSuggestion {

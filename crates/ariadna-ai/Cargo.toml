@@ -12,12 +12,19 @@ async-trait.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+url.workspace = true
+zeroize.workspace = true
+keyring.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+# Misma pila TLS que ariadna-hosting: rustls con `ring` y sin aws-lc.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "system-proxy", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+wiremock = "0.6"
 
 # CLI falso que imita a claude/codex/copilot para los tests de integración.
 [[bin]]

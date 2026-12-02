@@ -22,6 +22,9 @@ pub struct LlmRequest {
     pub system: Option<String>,
     /// Tope de bytes de salida de esta llamada (`None` = el del proveedor).
     pub max_output_bytes: Option<usize>,
+    /// JSON Schema de la respuesta estructurada. Los backends HTTP lo envían cuando el
+    /// endpoint declara soporte; el CLI lo ignora porque ya recibe la instrucción en el prompt.
+    pub schema: Option<serde_json::Value>,
 }
 
 impl fmt::Debug for LlmRequest {
@@ -31,6 +34,12 @@ impl fmt::Debug for LlmRequest {
             .field("prompt_bytes", &self.prompt.len())
             .field("system_bytes", &self.system.as_deref().map_or(0, str::len))
             .field("max_output_bytes", &self.max_output_bytes)
+            .field(
+                "schema_bytes",
+                &self.schema.as_ref().map_or(0, |schema| {
+                    serde_json::to_vec(schema).map_or(0, |bytes| bytes.len())
+                }),
+            )
             .finish()
     }
 }
@@ -121,6 +130,7 @@ mod tests {
             prompt: prompt.into(),
             system: system.map(String::from),
             max_output_bytes: None,
+            schema: None,
         }
     }
 

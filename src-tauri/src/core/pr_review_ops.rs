@@ -22,7 +22,11 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ariadna_ai::prompt::is_sensitive_path;
-use ariadna_ai::{AiError, CallContext, CliBackend, LlmBackend, LlmRequest, ProviderId};
+use ariadna_ai::{
+    AiError, AnthropicBackend, CallContext, CliBackend, EndpointConfig, HttpEndpoint, LlmBackend,
+    LlmRequest, OpenAiCompatBackend, ProviderId, ReviewBackend, ReviewSettings, SecretStore,
+    SystemSecrets,
+};
 use ariadna_git::GitPath;
 use ariadna_hosting::{FilePatch, MergeStatus, ThreadAnchor};
 use ariadna_review::Phase;
@@ -136,34 +140,31 @@ impl AppCore {
             }
         }
 
-        // Consentimiento por perfil y proveedor, con el texto propio de la revisión.
+        // Consentimiento por perfil y proveedor, con el texto propio de la revisión. Los
+        // endpoints HTTP tienen su propia clave por perfil y no pasan por el plan del CLI.
         let (files, excluded, context_bytes) = consent_preview(&patches);
-        if let Plan::NeedConsent(provider) = svc.plan(&st)? {
-            self.ai_ask_consent(
-                provider,
-                st.active_profile,
-                Consent {
-                    files: &files,
-                    excluded,
-                    context_bytes,
-                    purpose: Purpose::PullRequestReview,
-                },
-                run,
-            )
-            .await?;
-            st = svc.snapshot_with(rule.as_ref());
+        let http_endpoint = selected_http_endpoint(&st.settings.review)?;
+        if http_endpoint.is_none() {
+            if let Plan::NeedConsent(provider) = svc.plan(&st)? {
+                self.ai_ask_consent(
+                    provider,
+                    st.active_profile,
+                    Consent {
+                        files: &files,
+                        excluded,
+                        context_bytes,
+                        purpose: Purpose::PullRequestReview,
+                    },
+                    run,
+                )
+                .await?;
+                st = svc.snapshot_with(rule.as_ref());
+            }
         }
         if run.token.is_cancelled() {
             return Err(AiError::Cancelled.into());
         }
 
-        let provider_id = svc.likely_provider(&st).ok_or_else(|| {
-            ApiError::new(
-                "AI_DISABLED",
-                "No hay ningún proveedor de IA utilizable para la revisión.".to_owned(),
-                None,
-            )
-        })?;
         let source_commit = detail
             .source_commit
             .clone()
@@ -172,6 +173,39 @@ impl AppCore {
             options.language.as_deref(),
             &self.inner.settings.snapshot().language,
         );
+        let (base, backend_label): (Arc<dyn LlmBackend>, String) =
+            if let Some(endpoint) = http_endpoint {
+                let label = format!("{}:{}", endpoint.backend.display_name(), endpoint.model);
+                let secrets: Arc<dyn SecretStore> = Arc::new(SystemSecrets);
+                let config = EndpointConfig::new(endpoint.clone()).with_cancel(run.token.clone());
+                let backend: Arc<dyn LlmBackend> = match endpoint.backend {
+                    ReviewBackend::Anthropic => Arc::new(AnthropicBackend::new(
+                        config,
+                        secrets,
+                        st.active_profile.dir_name(),
+                    )?),
+                    ReviewBackend::OpenAiCompat => Arc::new(OpenAiCompatBackend::new(
+                        config,
+                        secrets,
+                        st.active_profile.dir_name(),
+                    )?),
+                    ReviewBackend::Cli => unreachable!("selected_http_endpoint excluye el CLI"),
+                };
+                (backend, label)
+            } else {
+                let provider_id = svc.likely_provider(&st).ok_or_else(|| {
+                    ApiError::new(
+                        "AI_DISABLED",
+                        "No hay ningún proveedor de IA utilizable para la revisión.".to_owned(),
+                        None,
+                    )
+                })?;
+                let base = self.review_backend().unwrap_or_else(|| {
+                    Arc::new(self.review_cli_backend(svc, &st, provider_id, run, &source_commit))
+                });
+                (base, format!("cli:{}", provider_id.binary_name()))
+            };
+
         let ctx = ReviewContext {
             pr_id: id,
             source_commit: source_commit.clone(),
@@ -188,7 +222,7 @@ impl AppCore {
             merge_conflicts: detail.summary.merge_status == MergeStatus::Conflicts,
             locale,
             custom_instructions: options.custom_instructions.clone(),
-            backend_label: format!("cli:{}", provider_id.binary_name()),
+            backend_label,
             options: ReviewOptions {
                 include_nits: options.include_nits,
                 ..ReviewOptions::default()
@@ -202,9 +236,6 @@ impl AppCore {
             review_id: format!("rev-{}", run.op_id),
             contadores: Arc::default(),
         };
-        let base: Arc<dyn LlmBackend> = self.review_backend().unwrap_or_else(|| {
-            Arc::new(self.review_cli_backend(svc, &st, provider_id, run, &source_commit))
-        });
         let backend = ReportingBackend {
             inner: base,
             events: events.clone(),
@@ -314,6 +345,33 @@ impl AppCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(backend);
     }
+}
+
+/// Endpoint HTTP activo de la revisión. El CLI devuelve `None`; un ajuste HTTP incompleto
+/// falla antes de descargar nada o enviar el diff.
+pub(crate) fn selected_http_endpoint(
+    settings: &ReviewSettings,
+) -> Result<Option<HttpEndpoint>, AiError> {
+    if settings.backend == ReviewBackend::Cli {
+        return Ok(None);
+    }
+    let id = settings.active_endpoint.as_deref().ok_or_else(|| {
+        AiError::InvalidEndpoint("no hay un endpoint HTTP activo para la revisión".into())
+    })?;
+    let endpoint = settings
+        .endpoints
+        .iter()
+        .find(|endpoint| endpoint.id == id)
+        .ok_or_else(|| {
+            AiError::InvalidEndpoint(format!("el endpoint activo «{id}» ya no existe"))
+        })?;
+    endpoint.validate()?;
+    if endpoint.backend != settings.backend {
+        return Err(AiError::InvalidEndpoint(
+            "el backend activo no coincide con el tipo del endpoint".into(),
+        ));
+    }
+    Ok(Some(endpoint.clone()))
 }
 
 // --- progreso (§3.9) -------------------------------------------------------------------------

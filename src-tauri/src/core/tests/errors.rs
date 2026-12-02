@@ -201,7 +201,7 @@ fn los_codigos_cubren_exactamente_el_contrato() {
         assert!(expected.remove(c), "{c}");
     }
     assert_eq!(mapped, expected);
-    assert_eq!(ALL_CODES.len(), 57);
+    assert_eq!(ALL_CODES.len(), 61);
 }
 
 #[test]
@@ -245,6 +245,25 @@ fn la_forma_json_es_code_message_detail() {
     assert!(v.get("detail").is_none());
     let back: ApiError = serde_json::from_value(v).unwrap();
     assert_eq!(back.code, "CANCELLED");
+}
+
+#[test]
+fn los_errores_del_llavero_y_endpoint_tienen_codigo_estable() {
+    let keyring = ApiError::from(ariadna_ai::AiError::KeyringUnavailable {
+        detail: "bloqueado".into(),
+    });
+    assert_eq!(keyring.code, "AI_KEYRING_UNAVAILABLE");
+    let missing = ApiError::from(ariadna_ai::AiError::ApiKeyMissing {
+        endpoint: "nan".into(),
+    });
+    assert_eq!(missing.code, "AI_API_KEY_MISSING");
+    let endpoint = ApiError::from(ariadna_ai::AiError::InvalidEndpoint("HTTP remoto".into()));
+    assert_eq!(endpoint.code, "AI_ENDPOINT_INVALID");
+    let http = ApiError::from(ariadna_ai::AiError::Http {
+        status: 429,
+        detail: "demasiadas peticiones".into(),
+    });
+    assert_eq!(http.code, "AI_HTTP");
 }
 
 /// El motivo del amend viaja tipado y en `snake_case`: la UI traduce el `kind` y nunca pinta
