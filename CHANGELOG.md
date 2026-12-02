@@ -7,6 +7,22 @@ usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [Sin publicar]
 
+### Añadido
+- **Checks completos de Azure DevOps en la revisión con IA**: builds de la PR (con la primera tarea
+  fallida), estados externos y contexto de revisión; commits paginados. El veredicto cuenta políticas,
+  builds y estados, y si falta un permiso (401, 403 o 404) degrada a «desconocido» con motivo en vez
+  de abortar la revisión. Una PR sin estados externos no cambia el veredicto.
+- **Hallazgos de IA en línea en el diff**, como borradores, con interruptor y contador por fichero.
+  Nunca se muestran como hilos reales y se ocultan si el informe está obsoleto (la PR avanzó).
+- **«Copiar parche»** desde la sugerencia de corrección de un hallazgo.
+- **Ayuda del PAT de Azure DevOps** con los permisos `Build (Read)` y `Work Items (Read)`.
+- **Guion de verificación de Azure DevOps** y pruebas de accesibilidad y rendimiento con fixtures
+  sintéticos. La verificación contra un Azure DevOps real sigue **pendiente** (sin verificar).
+
+### Cambiado
+- **CI**: `rust-ok`, `ui-ok` y «E2E y visual» se ejecutan en todos los pull requests, también en los
+  que solo tocan documentación; antes podían quedarse bloqueados sin llegar a ejecutarse.
+
 ### Corregido
 - **Repos anidados** (#63): «Preparar todo» ya no incluye repositorios anidados, los ignorados se
   gestionan sin carreras y el historial recuerda sus ajustes por rama.
