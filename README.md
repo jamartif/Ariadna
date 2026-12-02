@@ -11,9 +11,9 @@ the official AI CLIs you already pay for.
 Hard rule: **nothing that rewrites your repository happens without your confirmation**, and
 the AI **only proposes**.
 
-> **Version 0.1.0-alpha.11** — the current build. Installers are on the
-> [releases page](https://github.com/jamartif/Ariadna/releases): `Ariadna_0.1.0-alpha.11_x64-setup.exe`
-> (Windows), `Ariadna_0.1.0-alpha.11_universal.dmg` (macOS), a portable ZIP and `SHA256SUMS.txt`.
+> **Version 0.1.0-alpha.18** — the current build. Installers are on the
+> [releases page](https://github.com/jamartif/Ariadna/releases): `Ariadna_0.1.0-alpha.18_x64-setup.exe`
+> (Windows), `Ariadna_0.1.0-alpha.18_universal.dmg` (macOS), a portable ZIP and `SHA256SUMS.txt`.
 > They are **unsigned** alphas: read [Installation](#installation) first.
 
 ## Verification status
@@ -28,6 +28,7 @@ the real service, it says "not verified" here:
 | End-to-end | **Verified on Linux** with `tauri-driver`: real UI flows (16) plus visual regression with 16 baselines | [`e2e/README.md`](e2e/README.md) |
 | **GitHub** pull requests | **Verified against the real API** (2026-11-11) on a disposable private repo: 72 checks, 5 limitations of GitHub itself, 0 failures | [`docs/pull-requests.md`](docs/pull-requests.md) |
 | **Azure DevOps** pull requests | **NOT VERIFIED**: no account or PAT available; tested only against a simulated server (`wiremock`) | [`docs/pull-requests.md`](docs/pull-requests.md) |
+| **AI review of pull requests** (Azure DevOps, read-only) | **NOT VERIFIED** against a real server: tested with a fake CLI and a simulated Azure DevOps server; the PAT spike is pending | [`docs/plans/ai-pr-review-azure-devops.md`](docs/plans/ai-pr-review-azure-devops.md), [`docs/pull-requests.md`](docs/pull-requests.md) |
 | AI with **Claude** | **Verified** with `claude 2.1.319`: flags, `claude auth status --json`, `CLAUDE_CONFIG_DIR` | [`docs/checklist-humo-ia.md`](docs/checklist-humo-ia.md) |
 | AI with **GitHub Copilot** | **Verified** with `GitHub Copilot CLI 1.0.112` (2026-11-14): flags, prompt over stdin, JSONL, tools denied, detection | [`docs/ia-copilot.md`](docs/ia-copilot.md) |
 | AI with **Codex** | **Verified** with `codex-cli 0.169.0` (2026-11-17): `exec` flags, prompt over stdin, JSONL, `codex login status`, `CODEX_HOME` isolation | [`docs/ia-codex.md`](docs/ia-codex.md) |

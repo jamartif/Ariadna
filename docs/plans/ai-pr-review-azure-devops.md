@@ -1,6 +1,6 @@
 # Plan: revisión de pull requests con IA en Azure DevOps («Revisar con IA»)
 
-> **Estado:** propuesta, sin implementar. Escrito el 2026-12-01 sobre `main` en `24a277b`
+> **Estado:** F1 entregada en `v0.1.0-alpha.18`; F2–F5 sin implementar (F2 en curso). Escrito el 2026-12-01 sobre `main` en `24a277b`
 > (posterior a `v0.1.0-alpha.17`). Todo lo marcado **(nuevo)** no existe todavía en el repo; el resto
 > son ficheros, tipos y funciones reales citados con su ruta.
 >
