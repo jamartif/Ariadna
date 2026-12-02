@@ -65,7 +65,9 @@ async function main() {
 
   await startDriver();
   await connect();
+  const bootStarted = Date.now();
   await waitForApp();
+  console.log(`PERF NF-1 app lista desde la conexión: ${Date.now() - bootStarted} ms`);
   await normalizeStart();
 
   const mocha = new Mocha({
