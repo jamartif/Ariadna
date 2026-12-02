@@ -184,6 +184,7 @@ impl AppCore {
             builds: review_checks.builds,
             statuses: review_checks.statuses,
             builds_unknown_reason: review_checks.builds_unknown_reason,
+            statuses_unknown_reason: review_checks.statuses_unknown_reason,
             merge_conflicts: detail.summary.merge_status == MergeStatus::Conflicts,
             locale,
             custom_instructions: options.custom_instructions.clone(),
@@ -581,7 +582,7 @@ fn proyectar(report: &ReviewReport, changes: &Changes, stale: bool) -> AiReviewR
                 .map(|l| AiReviewLocalCheck {
                     id: l.id.clone(),
                     name: l.title.clone(),
-                    status: if l.id == "builds-unknown" {
+                    status: if l.id == "builds-unknown" || l.id == "statuses-unknown" {
                         AiReviewVerdict::Unknown
                     } else if orden_severidad(&l.severity) >= 2 {
                         AiReviewVerdict::Fail

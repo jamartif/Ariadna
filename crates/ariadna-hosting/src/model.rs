@@ -136,6 +136,9 @@ pub struct ReviewContext {
     /// Motivo por el que no se pudieron leer los builds (p. ej. falta Build (Read)). Vacío si
     /// la lectura funcionó, aunque no hubiera builds.
     pub builds_unknown_reason: Option<String>,
+    /// Motivo por el que no hay estados externos que evaluar (consulta denegada, recurso
+    /// ausente o lista vacía). La revisión lo refleja como `statuses-unknown` sin abortar.
+    pub statuses_unknown_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

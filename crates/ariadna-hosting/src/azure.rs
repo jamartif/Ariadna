@@ -725,25 +725,26 @@ fn status_of(s: AzPrStatus) -> PolicyCheck {
     }
 }
 
-/// Motivo legible de que los builds no se hayan podido leer. Solo se usa para degradar 401/403
-/// (scope ausente), 404 y respuestas mal formadas; un fallo de red sigue abortando.
-fn builds_unknown_reason(e: &HostingError) -> String {
+/// Motivo legible de que una consulta accesoria no se haya podido leer. Solo se usa para
+/// degradar 401/403 (scope ausente), 404 y respuestas mal formadas; un fallo de red sigue
+/// abortando.
+fn checks_unknown_reason(what: &str, e: &HostingError) -> String {
     match e {
         HostingError::Auth {
             missing_permission: Some(p),
             ..
-        } => format!("No se pudieron leer los builds: el PAT no tiene el permiso {p}."),
+        } => format!("No se pudieron leer {what}: el PAT no tiene el permiso {p}."),
         HostingError::Auth { .. } => {
-            "No se pudieron leer los builds: el PAT no tiene el permiso Build (Read).".into()
+            format!("No se pudieron leer {what}: el PAT no tiene el permiso necesario.")
         }
         HostingError::NotFound { .. } => {
-            "No se pudieron leer los builds: la API de Builds no está disponible.".into()
+            format!("No se pudieron leer {what}: el recurso no está disponible.")
         }
         HostingError::Policy { .. } => {
-            "No se pudieron leer los builds: Azure DevOps denegó la consulta.".into()
+            format!("No se pudieron leer {what}: Azure DevOps denegó la consulta.")
         }
         HostingError::BadResponse { .. } => {
-            "No se pudieron leer los builds: la respuesta no tiene el formato esperado.".into()
+            format!("No se pudieron leer {what}: la respuesta no tiene el formato esperado.")
         }
         other => other.to_string(),
     }
@@ -1526,16 +1527,36 @@ impl PullRequestProvider for AzureDevOps {
                         | HostingError::BadResponse { .. }
                 ) =>
             {
-                (Vec::new(), Some(builds_unknown_reason(&e)))
+                (Vec::new(), Some(checks_unknown_reason("los builds", &e)))
             }
             Err(e) => return Err(e),
         };
-        // Los estados externos son accesorios: sin permiso se revisa sin ellos.
-        let statuses = soft(self.pr_statuses_op(&op, id).await)?;
+        // Los estados externos se degradan sin abortar, pero el veredicto debe saber que no
+        // pudo evaluarlos. Una lista vacía también deja el estado como desconocido.
+        let (statuses, statuses_unknown_reason) = match self.pr_statuses_op(&op, id).await {
+            Ok(statuses) if statuses.is_empty() => (
+                statuses,
+                Some("La PR no publicó estados externos que evaluar.".to_owned()),
+            ),
+            Ok(statuses) => (statuses, None),
+            Err(e)
+                if matches!(
+                    e,
+                    HostingError::Auth { .. }
+                        | HostingError::NotFound { .. }
+                        | HostingError::Policy { .. }
+                        | HostingError::BadResponse { .. }
+                ) =>
+            {
+                (Vec::new(), Some(checks_unknown_reason("los estados", &e)))
+            }
+            Err(e) => return Err(e),
+        };
         Ok(ReviewContext {
             builds,
             statuses,
             builds_unknown_reason,
+            statuses_unknown_reason,
         })
     }
 

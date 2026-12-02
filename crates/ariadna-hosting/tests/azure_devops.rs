@@ -1001,7 +1001,8 @@ async fn review_context_lee_builds_timeline_y_estados() {
         &format!("{PRS}/9/statuses"),
         json!({"value": [
             {"state": "succeeded", "description": "ok", "context": {"name": "quality-gate", "genre": "Sonar"}, "targetUrl": "https://sonar.example/9"},
-            {"state": "failed", "description": "cobertura baja", "context": {"name": "coverage", "genre": "Sonar"}}
+            {"state": "failed", "description": "cobertura baja", "context": {"name": "coverage", "genre": "Sonar"}},
+            {"state": "pending", "description": "en curso", "context": {"name": "security", "genre": "Sonar"}}
         ]}),
     )
     .await;
@@ -1021,12 +1022,14 @@ async fn review_context_lee_builds_timeline_y_estados() {
     assert_eq!(ctx.builds[1].id, 51);
     assert_eq!(ctx.builds[1].status, CheckStatus::Passing);
     assert_eq!(ctx.builds[2].status, CheckStatus::Pending);
-    assert_eq!(ctx.statuses.len(), 2);
+    assert_eq!(ctx.statuses.len(), 3);
     assert_eq!(ctx.statuses[0].name, "Sonar / quality-gate");
     assert_eq!(ctx.statuses[0].kind.as_deref(), Some("Status"));
     assert_eq!(ctx.statuses[0].blocking, None);
     assert_eq!(ctx.statuses[1].status, CheckStatus::Failing);
+    assert_eq!(ctx.statuses[2].status, CheckStatus::Pending);
     assert!(ctx.builds_unknown_reason.is_none());
+    assert!(ctx.statuses_unknown_reason.is_none());
 }
 
 #[tokio::test]
@@ -1044,7 +1047,9 @@ async fn review_context_degrada_builds_con_403_y_motivo() {
         &server,
         "GET",
         &format!("{PRS}/9/statuses"),
-        json!({"value": []}),
+        json!({"value": [
+            {"state": "succeeded", "context": {"name": "quality-gate", "genre": "Sonar"}}
+        ]}),
     )
     .await;
 
@@ -1053,6 +1058,48 @@ async fn review_context_degrada_builds_con_403_y_motivo() {
     assert!(ctx.builds.is_empty());
     let reason = ctx.builds_unknown_reason.expect("motivo de degradación");
     assert!(reason.contains("Build (Read)"), "{reason}");
+    assert!(ctx.statuses_unknown_reason.is_none());
+}
+
+#[tokio::test]
+async fn review_context_degrada_estados_con_403_y_motivo() {
+    let server = MockServer::start().await;
+    ok(&server, "GET", BUILDS, json!({"value": []})).await;
+    err(
+        &server,
+        "GET",
+        &format!("{PRS}/9/statuses"),
+        403,
+        json!({"message": "TF401027: You need the Code (Read) permission to perform this operation."}),
+    )
+    .await;
+
+    let p = provider(&server, fast()).await;
+    let ctx = p.review_context(9).await.unwrap();
+    assert!(ctx.statuses.is_empty());
+    assert!(ctx.builds_unknown_reason.is_none());
+    let reason = ctx.statuses_unknown_reason.expect("motivo de degradación");
+    assert!(reason.contains("Code (Read)"), "{reason}");
+    assert!(reason.contains("estados"), "{reason}");
+}
+
+#[tokio::test]
+async fn review_context_marca_estados_ausentes_como_desconocidos() {
+    let server = MockServer::start().await;
+    ok(&server, "GET", BUILDS, json!({"value": []})).await;
+    ok(
+        &server,
+        "GET",
+        &format!("{PRS}/9/statuses"),
+        json!({"value": []}),
+    )
+    .await;
+
+    let p = provider(&server, fast()).await;
+    let ctx = p.review_context(9).await.unwrap();
+    assert!(ctx.statuses.is_empty());
+    let reason = ctx.statuses_unknown_reason.expect("motivo por ausencia");
+    assert!(reason.contains("no publicó estados"), "{reason}");
 }
 
 #[tokio::test]

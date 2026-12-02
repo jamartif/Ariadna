@@ -216,7 +216,8 @@ pub fn verdict(
     local: &[LocalCheck],
     policies: &[PolicyCheck],
     builds: &[BuildInfo],
-    builds_unknown_reason: Option<&str>,
+    statuses: &[PolicyCheck],
+    unknown_checks: bool,
     ai_critical: u32,
 ) -> CheckVerdictStatus {
     if merge_conflicts
@@ -225,6 +226,9 @@ pub fn verdict(
         || builds
             .iter()
             .any(|b| matches!(b.status, CheckStatus::Failing | CheckStatus::Broken))
+        || statuses
+            .iter()
+            .any(|s| matches!(s.status, CheckStatus::Failing | CheckStatus::Broken))
         || policies.iter().any(|p| {
             p.blocking == Some(true)
                 && matches!(p.status, CheckStatus::Failing | CheckStatus::Broken)
@@ -236,10 +240,11 @@ pub fn verdict(
         .iter()
         .any(|p| p.blocking == Some(true) && p.status == CheckStatus::Pending)
         || builds.iter().any(|b| b.status == CheckStatus::Pending)
+        || statuses.iter().any(|s| s.status == CheckStatus::Pending)
     {
         return CheckVerdictStatus::Pending;
     }
-    if builds_unknown_reason.is_some() {
+    if unknown_checks {
         return CheckVerdictStatus::Unknown;
     }
     CheckVerdictStatus::Pass
@@ -317,7 +322,15 @@ mod tests {
         policies: &[PolicyCheck],
         ai_critical: u32,
     ) -> CheckVerdictStatus {
-        super::verdict(merge_conflicts, local, policies, &[], None, ai_critical)
+        super::verdict(
+            merge_conflicts,
+            local,
+            policies,
+            &[],
+            &[],
+            false,
+            ai_critical,
+        )
     }
 
     fn fichero(path: &str, patch: &str, adds: Option<u32>, dels: Option<u32>) -> FilePatch {
@@ -664,17 +677,17 @@ mod tests {
         };
         // Un build fallido basta para fail, sin política.
         assert_eq!(
-            super::verdict(false, &[], &[], &[build(Failing)], None, 0),
+            super::verdict(false, &[], &[], &[build(Failing)], &[], false, 0),
             CheckVerdictStatus::Fail
         );
         // Un build en curso deja la PR pendiente.
         assert_eq!(
-            super::verdict(false, &[], &[], &[build(Pending)], None, 0),
+            super::verdict(false, &[], &[], &[build(Pending)], &[], false, 0),
             CheckVerdictStatus::Pending
         );
         // Sin scope de Build (Read) y sin nada que decida antes: unknown con motivo.
         assert_eq!(
-            super::verdict(false, &[], &[], &[], Some("falta Build (Read)"), 0),
+            super::verdict(false, &[], &[], &[], &[], true, 0),
             CheckVerdictStatus::Unknown
         );
         // Una política bloqueante pendiente pesa más que la parte desconocida.
@@ -687,8 +700,33 @@ mod tests {
             build_id: None,
         };
         assert_eq!(
-            super::verdict(false, &[], &[pendiente], &[], Some("falta Build (Read)"), 0),
+            super::verdict(false, &[], &[pendiente], &[], &[], true, 0),
             CheckVerdictStatus::Pending
+        );
+    }
+
+    #[test]
+    fn los_estados_externos_deciden_el_veredicto() {
+        use ariadna_hosting::CheckStatus::*;
+        let estado = |status| PolicyCheck {
+            name: "Sonar / quality-gate".into(),
+            status,
+            blocking: None,
+            url: None,
+            kind: Some("Status".into()),
+            build_id: None,
+        };
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[estado(Failing)], false, 0),
+            CheckVerdictStatus::Fail
+        );
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[estado(Pending)], false, 0),
+            CheckVerdictStatus::Pending
+        );
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[], true, 0),
+            CheckVerdictStatus::Unknown
         );
     }
 }

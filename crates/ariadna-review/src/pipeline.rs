@@ -135,6 +135,8 @@ pub struct ReviewContext {
     pub statuses: Vec<PolicyCheck>,
     /// Motivo si los builds no se pudieron leer (scope ausente); no aborta la revisión.
     pub builds_unknown_reason: Option<String>,
+    /// Motivo si no hay estados externos evaluables (403, recurso ausente o lista vacía).
+    pub statuses_unknown_reason: Option<String>,
     pub merge_conflicts: bool,
     /// Idioma de la UI: en él escribe el modelo sus comentarios (decisión 5 §8.4).
     pub locale: String,
@@ -542,12 +544,21 @@ pub async fn run(
             detail: Some(reason.clone()),
         });
     }
+    if let Some(reason) = &ctx.statuses_unknown_reason {
+        local.push(crate::model::LocalCheck {
+            id: "statuses-unknown".into(),
+            severity: Severity::Minor,
+            title: "No se pudieron comprobar los estados externos de la PR".into(),
+            detail: Some(reason.clone()),
+        });
+    }
     let veredicto = checks::verdict(
         ctx.merge_conflicts,
         &local,
         &ctx.policies,
         &ctx.builds,
-        ctx.builds_unknown_reason.as_deref(),
+        &ctx.statuses,
+        ctx.builds_unknown_reason.is_some() || ctx.statuses_unknown_reason.is_some(),
         ai_critical,
     );
     let mut azure = ctx.policies.clone();
@@ -878,6 +889,7 @@ mod tests {
             builds: vec![],
             statuses: vec![],
             builds_unknown_reason: None,
+            statuses_unknown_reason: None,
             merge_conflicts: false,
             locale: "es".into(),
             custom_instructions: Some("Cuida los unwraps.".into()),
@@ -1111,6 +1123,37 @@ mod tests {
             .detail
             .as_deref()
             .is_some_and(|d| d.contains("Build (Read)")));
+
+        let cancel = CancellationToken::new();
+        let backend = FakeBackend::nuevo(&cancel);
+        let mut ctx = contexto(vec![grande(0, 20)], ReviewOptions::default());
+        ctx.statuses = vec![PolicyCheck {
+            name: "Sonar / quality-gate".into(),
+            status: CheckStatus::Failing,
+            blocking: None,
+            url: None,
+            kind: Some("Status".into()),
+            build_id: None,
+        }];
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe con estados fallidos");
+        assert_eq!(informe.checks.status, CheckVerdictStatus::Fail);
+        assert_eq!(informe.checks.azure[0].name, "Sonar / quality-gate");
+
+        let cancel = CancellationToken::new();
+        let backend = FakeBackend::nuevo(&cancel);
+        let mut ctx = contexto(vec![grande(0, 20)], ReviewOptions::default());
+        ctx.statuses_unknown_reason = Some("La PR no publicó estados externos.".into());
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe sin estados");
+        assert_eq!(informe.checks.status, CheckVerdictStatus::Unknown);
+        assert!(informe
+            .checks
+            .local
+            .iter()
+            .any(|c| c.id == "statuses-unknown"));
     }
 
     #[tokio::test]
