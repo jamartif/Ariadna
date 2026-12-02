@@ -4,11 +4,14 @@ import type {
   AiCommitReport,
   AiCommitSuggestion,
   AiConflictSuggestion,
+  AiEndpointRequest,
+  AiEndpointTest,
   AiGenerateOptions,
   AiLoginInfo,
   AiLoginRequest,
   AiPullRequestOptions,
   AiPullRequestSuggestion,
+  AiSetApiKeyRequest,
   AiSettingsPatch,
   AiState,
   SavedReport,
@@ -215,6 +218,17 @@ export interface Api extends PullRequestApi, TagApi {
   // IA (solo propone; lee Rust el diff preparado, la UI no envía ningún diff)
   aiState(tabId: string): Promise<AiState>;
   aiUpdateSettings(patch: AiSettingsPatch): Promise<AiState>;
+  /** Guarda la clave en el llavero. Rust no la devuelve ni la incluye en ajustes o eventos. */
+  aiSetApiKey(request: AiSetApiKeyRequest): Promise<boolean>;
+  /** Guarda la clave solo en memoria para esta ejecución; nunca toca disco. */
+  aiSetSessionApiKey(request: AiSetApiKeyRequest): Promise<boolean>;
+  /**
+   * Prueba el endpoint con la clave del perfil y devuelve `{ models }` (`[]` cuando el
+   * backend no expone `/models`). Un fallo rechaza con `ApiError`.
+   */
+  aiTestEndpoint(request: AiEndpointRequest): Promise<AiEndpointTest>;
+  /** Borra la clave del llavero y la de sesión del endpoint. */
+  aiDeleteApiKey(request: AiEndpointRequest): Promise<boolean>;
   aiPreviewContext(tabId: string): Promise<ContextPreview>;
   aiGenerateCommitMessage(tabId: string, options: AiGenerateOptions): Promise<AiCommitSuggestion>;
   aiCancel(tabId: string): Promise<boolean>;

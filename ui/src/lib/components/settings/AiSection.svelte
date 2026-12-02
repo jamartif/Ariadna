@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from '$lib/i18n';
   import type { MessageKey } from '$lib/i18n';
-  import type { AiAccount, AiChoice, AiProfileKind, CliStatus } from '$lib/api/types';
+  import { toApiError, type AiAccount, type AiChoice, type AiProfileKind, type ApiError, type CliStatus, type HttpEndpoint, type HttpReviewBackend, type JsonMode, type ReviewSettings } from '$lib/api/types';
   import type { RuleProblem, SettingsPanel } from '$lib/stores/settingsPanel.svelte';
   import { profileLabel } from '$lib/stores/ai.svelte';
   import { toasts } from '$lib/stores/toasts.svelte';
@@ -26,12 +26,40 @@
   /** Error de validación básica del nombre tecleado. */
   let modelProblem = $state<Record<string, string | null>>({});
 
+  const REVIEW_PRESETS = [
+    { key: 'nan', labelKey: 'settings.ai.review.presetNan', endpoint: { id: 'nan', label: '', backend: 'openAiCompat', baseUrl: 'https://api.nan.builders/v1', model: 'deepseek-v4-flash', requiresApiKey: true, jsonMode: 'schema', maxOutputTokens: 8192 } },
+    { key: 'openai', labelKey: 'settings.ai.review.presetOpenai', endpoint: { id: 'openai', label: '', backend: 'openAiCompat', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1', requiresApiKey: true, jsonMode: 'schema', maxOutputTokens: 8192 } },
+    { key: 'anthropic', labelKey: 'settings.ai.review.presetAnthropic', endpoint: { id: 'anthropic', label: '', backend: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5', requiresApiKey: true, jsonMode: 'none', maxOutputTokens: 8192 } },
+    { key: 'ollama', labelKey: 'settings.ai.review.presetOllama', endpoint: { id: 'ollama', label: '', backend: 'openAiCompat', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2', requiresApiKey: false, jsonMode: 'object', maxOutputTokens: 8192 } }
+  ] as const satisfies readonly { key: string; labelKey: MessageKey; endpoint: HttpEndpoint }[];
+
+  let reviewDraft = $state<ReviewSettings | null>(null);
+  let reviewDirty = $state(false);
+  let reviewSynced = $state('');
+  let reviewProfile = $state<AiProfileKind | null>(null);
+  let selectedEndpoint = $state<string | null>(null);
+  let reviewError = $state<ApiError | null>(null);
+  let keyDraft = $state('');
+  let keySessionOnly = $state(false);
+  let keyBusy = $state(false);
+  let keyError = $state<ApiError | null>(null);
+  let keyringUnavailable = $state(false);
+  let testBusy = $state(false);
+  let testStatus = $state<{ ok: boolean; models: string[]; message: string } | null>(null);
+  let testModels = $state<string[]>([]);
+  const selected = $derived(reviewDraft?.endpoints.find((endpoint) => endpoint.id === selectedEndpoint) ?? reviewDraft?.endpoints[0] ?? null);
+
   /** Misma regla que el núcleo (`is_valid_model_name`): 1–64, sin espacios ni controles. */
   const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/;
 
   /** Límites del contexto de IA, iguales a los del núcleo (`core/ai.rs`). */
   const MIN_CONTEXT_BYTES = 4_000;
   const MAX_CONTEXT_BYTES = 4_000_000;
+  const REVIEW_INPUT_MIN = 1_000;
+  const REVIEW_INPUT_MAX = 200_000;
+  const REVIEW_TOTAL_MAX = 2_000_000;
+  const REVIEW_FILES_MAX = 500;
+  const REVIEW_CONCURRENCY_MAX = 8;
 
   /**
    * Guarda el tamaño de contexto. Si el valor no sirve se avisa y se devuelve el campo al valor
@@ -106,6 +134,253 @@
     newProblem = panel.addRule(newPattern, newProfile);
     if (!newProblem) newPattern = '';
   }
+
+  $effect(() => {
+    const next = ai?.review ?? null;
+    if (!next) return;
+    const profile = ai?.profile.kind ?? null;
+    const profileChanged = profile !== reviewProfile;
+    const signature = JSON.stringify(next);
+    if (!profileChanged && (signature === reviewSynced || reviewDirty)) return;
+    reviewProfile = profile;
+    reviewDirty = false;
+    reviewSynced = signature;
+    const copy = cloneReview(next);
+    reviewDraft = copy;
+    if (!selectedEndpoint || !copy.endpoints.some((endpoint) => endpoint.id === selectedEndpoint)) {
+      selectedEndpoint = copy.activeEndpoint ?? copy.endpoints[0]?.id ?? null;
+    }
+  });
+
+  function cloneReview(value: ReviewSettings): ReviewSettings {
+    return JSON.parse(JSON.stringify(value)) as ReviewSettings;
+  }
+
+  function markReview(next: ReviewSettings): void {
+    reviewDraft = next;
+    reviewDirty = true;
+    reviewError = null;
+  }
+
+  function setReviewBackend(backend: 'cli' | 'http'): void {
+    if (!reviewDraft) return;
+    if (backend === 'cli') {
+      markReview({ ...reviewDraft, backend: 'cli' });
+      return;
+    }
+    const endpoint = selected ?? reviewDraft.endpoints[0] ?? null;
+    markReview({
+      ...reviewDraft,
+      backend: endpoint?.backend ?? 'openAiCompat',
+      activeEndpoint: endpoint?.id ?? reviewDraft.activeEndpoint
+    });
+  }
+
+  function chooseEndpoint(id: string): void {
+    if (!reviewDraft) return;
+    const endpoint = reviewDraft.endpoints.find((candidate) => candidate.id === id);
+    if (!endpoint) return;
+    selectedEndpoint = endpoint.id;
+    testModels = [];
+    testStatus = null;
+    keyError = null;
+    keyringUnavailable = false;
+    if (reviewDraft.backend !== 'cli') {
+      markReview({ ...reviewDraft, activeEndpoint: endpoint.id, backend: endpoint.backend });
+    }
+  }
+
+  function uniqueEndpointId(base: string): string {
+    const used = new Set((reviewDraft?.endpoints ?? []).map((endpoint) => endpoint.id));
+    if (!used.has(base)) return base;
+    for (let n = 2; n < 100; n += 1) if (!used.has(`${base}-${n}`)) return `${base}-${n}`;
+    return `${base}-${Date.now()}`;
+  }
+
+  function addPreset(preset: (typeof REVIEW_PRESETS)[number]): void {
+    if (!reviewDraft) return;
+    const id = uniqueEndpointId(preset.endpoint.id);
+    const endpoint: HttpEndpoint = { ...preset.endpoint, id, label: t(preset.labelKey) };
+    const next: ReviewSettings = {
+      ...reviewDraft,
+      endpoints: [...reviewDraft.endpoints, endpoint],
+      activeEndpoint: endpoint.id,
+      backend: endpoint.backend
+    };
+    markReview(next);
+    selectedEndpoint = endpoint.id;
+    testModels = [];
+    testStatus = null;
+  }
+
+  function addBlankEndpoint(): void {
+    if (!reviewDraft) return;
+    const id = uniqueEndpointId('endpoint');
+    const endpoint: HttpEndpoint = { id, label: t('settings.ai.review.endpoint'), backend: 'openAiCompat', baseUrl: '', model: '', requiresApiKey: true, jsonMode: 'object', maxOutputTokens: 8192 };
+    const next: ReviewSettings = {
+      ...reviewDraft,
+      endpoints: [...reviewDraft.endpoints, endpoint],
+      activeEndpoint: endpoint.id,
+      backend: endpoint.backend
+    };
+    markReview(next);
+    selectedEndpoint = endpoint.id;
+    testModels = [];
+    testStatus = null;
+  }
+
+  function updateEndpoint(id: string, patch: Partial<HttpEndpoint>): void {
+    if (!reviewDraft) return;
+    const endpoints = reviewDraft.endpoints.map((endpoint) => {
+      if (endpoint.id !== id) return endpoint;
+      const next = { ...endpoint, ...patch };
+      if (patch.backend === 'anthropic') next.jsonMode = 'none';
+      return next;
+    });
+    const active = endpoints.find((endpoint) => endpoint.id === reviewDraft?.activeEndpoint);
+    markReview({
+      ...reviewDraft,
+      endpoints,
+      ...(active && reviewDraft.backend !== 'cli' ? { backend: active.backend } : {})
+    });
+    testModels = [];
+    testStatus = null;
+  }
+
+  function removeEndpoint(id: string): void {
+    if (!reviewDraft) return;
+    const endpoints = reviewDraft.endpoints.filter((endpoint) => endpoint.id !== id);
+    const active = endpoints.find((endpoint) => endpoint.id === reviewDraft?.activeEndpoint) ?? endpoints[0] ?? null;
+    const next: ReviewSettings = {
+      ...reviewDraft,
+      endpoints,
+      activeEndpoint: active?.id ?? null,
+      backend: active ? (reviewDraft.backend === 'cli' ? reviewDraft.backend : active.backend) : 'cli'
+    };
+    markReview(next);
+    selectedEndpoint = active?.id ?? null;
+    testModels = [];
+    testStatus = null;
+    keyError = null;
+    keyringUnavailable = false;
+  }
+
+  function updateReviewLimit(field: 'maxInputTokensPerCall' | 'maxTotalInputTokens' | 'maxFiles' | 'concurrency', value: string): void {
+    if (!reviewDraft) return;
+    const number = value.trim() === '' ? Number.NaN : Math.trunc(Number(value));
+    markReview({ ...reviewDraft, [field]: number });
+  }
+
+  function endpointUrlProblem(value: string): boolean {
+    try {
+      const url = new URL(value.trim());
+      if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return true;
+      const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+      return url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback);
+    } catch {
+      return true;
+    }
+  }
+
+  function reviewProblemText(review: ReviewSettings): string | null {
+    const ids = new Set<string>();
+    for (const endpoint of review.endpoints) {
+      if (!endpoint.id.trim() || endpoint.id.length > 64) return t('settings.ai.review.endpointInvalid');
+      if (ids.has(endpoint.id)) return t('settings.ai.review.endpointInvalid');
+      ids.add(endpoint.id);
+      if (!endpoint.label.trim() || endpoint.label.length > 80) return t('settings.ai.review.endpointInvalid');
+      if (!MODEL_RE.test(endpoint.model.trim())) return t('settings.ai.review.modelRequired');
+      if (endpointUrlProblem(endpoint.baseUrl)) return t('settings.ai.review.endpointInvalid');
+      if (!Number.isInteger(endpoint.maxOutputTokens) || endpoint.maxOutputTokens < 1 || endpoint.maxOutputTokens > 65_536) return t('settings.ai.review.endpointInvalid');
+    }
+    if (review.backend !== 'cli') {
+      const active = review.activeEndpoint ? review.endpoints.find((endpoint) => endpoint.id === review.activeEndpoint) : null;
+      if (!active || active.backend !== review.backend) return t('settings.ai.review.endpointInvalid');
+    }
+    if (!Number.isInteger(review.maxInputTokensPerCall) || review.maxInputTokensPerCall < REVIEW_INPUT_MIN || review.maxInputTokensPerCall > REVIEW_INPUT_MAX) return t('settings.ai.review.endpointInvalid');
+    if (!Number.isInteger(review.maxTotalInputTokens) || review.maxTotalInputTokens < review.maxInputTokensPerCall || review.maxTotalInputTokens > REVIEW_TOTAL_MAX) return t('settings.ai.review.endpointInvalid');
+    if (!Number.isInteger(review.maxFiles) || review.maxFiles < 1 || review.maxFiles > REVIEW_FILES_MAX) return t('settings.ai.review.endpointInvalid');
+    if (!Number.isInteger(review.concurrency) || review.concurrency < 1 || review.concurrency > REVIEW_CONCURRENCY_MAX) return t('settings.ai.review.endpointInvalid');
+    return null;
+  }
+
+  async function saveReview(): Promise<void> {
+    if (!reviewDraft) return;
+    const problem = reviewProblemText(reviewDraft);
+    if (problem) {
+      reviewError = toApiError({ code: 'AI_ENDPOINT_INVALID', message: problem });
+      return;
+    }
+    const snapshot = cloneReview(reviewDraft);
+    const ok = await panel.patchAi({ review: snapshot });
+    if (!ok) {
+      reviewError = panel.lastAiError ?? toApiError({ code: 'AI_ENDPOINT_INVALID', message: t('settings.ai.review.endpointInvalid') });
+      return;
+    }
+    reviewDirty = false;
+    reviewSynced = JSON.stringify(snapshot);
+    reviewError = null;
+    toasts.success(t('settings.ai.review.saved'));
+  }
+
+  async function saveKey(): Promise<void> {
+    if (!selected || !ai) return;
+    if (!ai.review.endpoints.some((endpoint) => endpoint.id === selected.id)) {
+      reviewError = toApiError({ code: 'AI_ENDPOINT_INVALID', message: t('settings.ai.review.saveFirst') });
+      return;
+    }
+    const key = keyDraft.trim();
+    if (key === '') {
+      keyError = toApiError({ code: 'INVALID_REFERENCE', message: t('settings.ai.review.keyRequired') });
+      return;
+    }
+    keyBusy = true;
+    keyError = null;
+    try {
+      const request = { profile: ai.profile.kind, endpointId: selected.id, key };
+      if (keySessionOnly) {
+        await panel.api.aiSetSessionApiKey(request);
+        toasts.success(t('settings.ai.review.sessionKeySaved'));
+      } else {
+        await panel.api.aiSetApiKey(request);
+        toasts.success(t('settings.ai.review.keySaved'));
+      }
+      keyDraft = '';
+      keyringUnavailable = false;
+      testStatus = null;
+    } catch (e) {
+      const error = toApiError(e);
+      keyError = error;
+      if (error.code === 'AI_KEYRING_UNAVAILABLE') keyringUnavailable = true;
+    } finally {
+      keyBusy = false;
+    }
+  }
+
+  async function testConnection(): Promise<void> {
+    if (!selected || !ai) return;
+    if (!ai.review.endpoints.some((endpoint) => endpoint.id === selected.id)) {
+      reviewError = toApiError({ code: 'AI_ENDPOINT_INVALID', message: t('settings.ai.review.saveFirst') });
+      return;
+    }
+    testBusy = true;
+    testStatus = null;
+    try {
+      const result = await panel.api.aiTestEndpoint({ profile: ai.profile.kind, endpointId: selected.id });
+      const models = result.models;
+      testModels = [...models];
+      if (models.length > 0 && selected.model.trim() === '') updateEndpoint(selected.id, { model: models[0] });
+      testStatus = { ok: true, models, message: t('settings.ai.review.testOk') };
+    } catch (e) {
+      const error = toApiError(e);
+      testModels = [];
+      testStatus = { ok: false, models: [], message: error.message };
+      if (error.code === 'AI_KEYRING_UNAVAILABLE') keyringUnavailable = true;
+    } finally {
+      testBusy = false;
+    }
+  }
+
 </script>
 
 {#if draft}
@@ -317,6 +592,178 @@
             <Icon name="refresh-cw" size={13} spin={panel.accountsLoading} />{t('settings.ai.accountRefresh')}
           </button>
         </div>
+      </fieldset>
+
+      <fieldset class="group review" data-testid="settings-ai-review" disabled={!ai.enabled}>
+        <legend>{t('settings.ai.review.title')}</legend>
+        <p class="hint">{t('settings.ai.review.hint')}</p>
+        <p class="hint warnp" role="note"><Icon name="info" size={12} />{t('settings.ai.review.consent')}</p>
+        {#if !reviewDraft}
+          <p class="hint">{t('settings.ai.checking')}</p>
+        {:else}
+          <div class="seg" role="radiogroup" aria-label={t('settings.ai.review.backend')}>
+            <label class="opt" class:on={reviewDraft.backend === 'cli'}>
+              <input type="radio" name="set-ai-review-backend" value="cli" checked={reviewDraft.backend === 'cli'} onchange={() => setReviewBackend('cli')} />
+              <span>{t('settings.ai.review.cli')}</span>
+            </label>
+            <label class="opt" class:on={reviewDraft.backend !== 'cli'}>
+              <input type="radio" name="set-ai-review-backend" value="http" checked={reviewDraft.backend !== 'cli'} onchange={() => setReviewBackend('http')} />
+              <span>{t('settings.ai.review.http')}</span>
+            </label>
+          </div>
+
+          <div class="presets" role="group" aria-label={t('settings.ai.review.presets')}>
+            <span class="presetslabel">{t('settings.ai.review.presets')}</span>
+            {#each REVIEW_PRESETS as preset (preset.key)}
+              <button type="button" class="btn btn-sm" data-testid={`settings-ai-review-preset-${preset.key}`} onclick={() => addPreset(preset)}>
+                <Icon name="plus" size={12} />{t(preset.labelKey)}
+              </button>
+            {/each}
+            <button type="button" class="btn btn-sm" data-testid="settings-ai-review-add-endpoint" onclick={addBlankEndpoint}>
+              <Icon name="plus" size={12} />{t('settings.ai.review.addEndpoint')}
+            </button>
+          </div>
+
+          {#if reviewDraft.endpoints.length === 0}
+            <p class="hint">{t('settings.ai.review.noEndpoints')}</p>
+          {:else}
+            <label class="mini endpoint-picker">
+              <span>{t('settings.ai.review.endpoint')}</span>
+              <select class="field" aria-label={t('settings.ai.review.endpoint')} value={selected?.id ?? ''} onchange={(e) => chooseEndpoint(e.currentTarget.value)}>
+                {#each reviewDraft.endpoints as endpoint (endpoint.id)}
+                  <option value={endpoint.id}>{endpoint.label}</option>
+                {/each}
+              </select>
+            </label>
+            {#if selected}
+              <div class="endpoint" data-testid="settings-ai-review-endpoint">
+                <div class="endpoint-head">
+                  <label class="mini grow">
+                    <span>{t('settings.ai.review.label')}</span>
+                    <input class="field" value={selected.label} maxlength={80} oninput={(e) => updateEndpoint(selected.id, { label: e.currentTarget.value })} />
+                  </label>
+                  <button type="button" class="btn btn-ghost btn-icon" aria-label={t('settings.ai.review.removeEndpoint', { name: selected.label })} title={t('settings.ai.review.removeEndpoint', { name: selected.label })} onclick={() => removeEndpoint(selected.id)}>
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+                <div class="grid2">
+                  <label class="mini">
+                    <span>{t('settings.ai.review.baseUrl')}</span>
+                    <input class="field mono" type="url" value={selected.baseUrl} spellcheck="false" oninput={(e) => updateEndpoint(selected.id, { baseUrl: e.currentTarget.value })} />
+                  </label>
+                  <label class="mini">
+                    <span>{t('settings.ai.review.model')}</span>
+                    <input
+                      class="field mono"
+                      data-testid="settings-ai-review-model"
+                      value={selected.model}
+                      list={testModels.length > 0 ? `review-models-${selected.id}` : undefined}
+                      placeholder={t('settings.ai.modelPlaceholder')}
+                      spellcheck="false"
+                      oninput={(e) => updateEndpoint(selected.id, { model: e.currentTarget.value })}
+                    />
+                    {#if testModels.length > 0}
+                      <datalist id={`review-models-${selected.id}`}>
+                        {#each testModels as model (model)}<option value={model}></option>{/each}
+                      </datalist>
+                    {/if}
+                  </label>
+                </div>
+                <div class="grid2">
+                  <label class="mini">
+                    <span>{t('settings.ai.review.backend')}</span>
+                    <select class="field" value={selected.backend} onchange={(e) => updateEndpoint(selected.id, { backend: e.currentTarget.value as HttpReviewBackend })}>
+                      <option value="openAiCompat">OpenAI-compatible</option>
+                      <option value="anthropic">Anthropic</option>
+                    </select>
+                  </label>
+                  <label class="mini">
+                    <span>{t('settings.ai.review.jsonMode')}</span>
+                    <select class="field" disabled={selected.backend === 'anthropic'} value={selected.jsonMode} onchange={(e) => updateEndpoint(selected.id, { jsonMode: e.currentTarget.value as JsonMode })}>
+                      <option value="schema">{t('settings.ai.review.jsonSchema')}</option>
+                      <option value="object">{t('settings.ai.review.jsonObject')}</option>
+                      <option value="none">{t('settings.ai.review.jsonNone')}</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="check">
+                  <input type="checkbox" checked={selected.requiresApiKey} onchange={(e) => updateEndpoint(selected.id, { requiresApiKey: e.currentTarget.checked })} />
+                  <span>{t('settings.ai.review.requiresKey')}</span>
+                </label>
+                {#if !selected.requiresApiKey}
+                  <p class="hint">{t('settings.ai.review.noKeyNeeded')}</p>
+                {:else}
+                  <div class="keyblock">
+                    <h4>{t('settings.ai.review.keyTitle')}</h4>
+                    <p class="hint">{t('settings.ai.review.keyHint')}</p>
+                    <label class="mini">
+                      <span>{t('settings.ai.review.key')}</span>
+                      <input id={`review-key-${selected.id}`} class="field mono" type="password" data-testid="settings-ai-review-key" autocomplete="new-password" spellcheck="false" bind:value={keyDraft} />
+                    </label>
+                    <label class="check">
+                      <input type="checkbox" bind:checked={keySessionOnly} onchange={() => (keyError = null)} />
+                      <span>
+                        <span class="main">{t('settings.ai.review.sessionOnly')}</span>
+                        <span class="hint">{t('settings.ai.review.sessionHint')}</span>
+                      </span>
+                    </label>
+                    {#if keyringUnavailable}
+                      <p class="hint warnp" role="alert"><Icon name="triangle-alert" size={12} />{t('settings.ai.review.keyringUnavailable')} {t('settings.ai.review.keyringUnavailableHint')}</p>
+                    {/if}
+                    {#if keyError && keyError.code !== 'AI_KEYRING_UNAVAILABLE'}
+                      <p class="hint bad" role="alert">{keyError.message}</p>
+                    {/if}
+                  </div>
+                {/if}
+                <div class="row review-actions">
+                  <button type="button" class="btn" data-testid="settings-ai-review-save-key" disabled={keyBusy || panel.aiBusy} onclick={() => void saveKey()}>
+                    <Icon name="shield-check" size={13} />{t('settings.ai.review.saveKey')}
+                  </button>
+                  <button type="button" class="btn btn-sm" data-testid="settings-ai-review-test" disabled={testBusy || panel.aiBusy} onclick={() => void testConnection()}>
+                    <Icon name="refresh-cw" size={13} spin={testBusy} />{testBusy ? t('settings.ai.review.testing') : t('settings.ai.review.test')}
+                  </button>
+                </div>
+                {#if testStatus}
+                  <p class:ok={testStatus.ok} class:bad={!testStatus.ok} class="hint" role={testStatus.ok ? 'status' : 'alert'}>
+                    {testStatus.ok ? testStatus.message : `${t('settings.ai.review.endpointInvalid')} ${testStatus.message}`}
+                  </p>
+                  {#if testStatus.ok && testStatus.models.length > 0}
+                    <p class="hint">{t('settings.ai.review.modelsFound', { n: testStatus.models.length })}</p>
+                  {/if}
+                {/if}
+                <p class="hint">{t('settings.ai.review.modelHint')}</p>
+              </div>
+            {/if}
+          {/if}
+
+          <div class="grid2 limits">
+            <label class="mini">
+              <span>{t('settings.ai.review.maxInput')}</span>
+              <input class="field" type="number" min={REVIEW_INPUT_MIN} max={REVIEW_INPUT_MAX} value={reviewDraft.maxInputTokensPerCall} onchange={(e) => updateReviewLimit('maxInputTokensPerCall', e.currentTarget.value)} />
+            </label>
+            <label class="mini">
+              <span>{t('settings.ai.review.maxTotal')}</span>
+              <input class="field" type="number" min={REVIEW_INPUT_MIN} max={REVIEW_TOTAL_MAX} value={reviewDraft.maxTotalInputTokens} onchange={(e) => updateReviewLimit('maxTotalInputTokens', e.currentTarget.value)} />
+            </label>
+            <label class="mini">
+              <span>{t('settings.ai.review.maxFiles')}</span>
+              <input class="field" type="number" min={1} max={REVIEW_FILES_MAX} value={reviewDraft.maxFiles} onchange={(e) => updateReviewLimit('maxFiles', e.currentTarget.value)} />
+            </label>
+            <label class="mini">
+              <span>{t('settings.ai.review.concurrency')}</span>
+              <input class="field" type="number" min={1} max={REVIEW_CONCURRENCY_MAX} value={reviewDraft.concurrency} onchange={(e) => updateReviewLimit('concurrency', e.currentTarget.value)} />
+            </label>
+          </div>
+          <p class="hint">{t('settings.ai.review.limitsHint')}</p>
+          {#if reviewError}
+            <p class="hint bad" role="alert">{reviewError.message}</p>
+          {/if}
+          <div class="row">
+            <button type="button" class="btn btn-primary" data-testid="settings-ai-review-save" disabled={panel.aiBusy} onclick={() => void saveReview()}>
+              <Icon name="check" size={13} />{t('settings.ai.review.saveConfig')}
+            </button>
+          </div>
+        {/if}
       </fieldset>
     {/if}
 
@@ -597,5 +1044,75 @@
   }
   .warnp {
     color: var(--warning);
+  }
+  .presets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+  }
+  .presetslabel {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+  }
+  .endpoint-picker {
+    margin-top: var(--space-3);
+  }
+  .endpoint {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-subtle);
+  }
+  .endpoint-head {
+    display: flex;
+    align-items: end;
+    gap: var(--space-2);
+  }
+  .grid2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .grid2 > .mini,
+  .grid2 .field {
+    min-width: 0;
+    width: 100%;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .keyblock {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border);
+  }
+  .keyblock h4 {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
+  .review-actions {
+    margin-top: var(--space-1);
+  }
+  .limits {
+    margin-top: var(--space-4, 16px);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border);
+  }
+  .hint.ok {
+    color: var(--success, var(--accent));
+  }
+  @media (max-width: 620px) {
+    .grid2 {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

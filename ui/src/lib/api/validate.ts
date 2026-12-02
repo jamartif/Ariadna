@@ -240,13 +240,36 @@ export const providerState = obj({
   models: arr(str)
 });
 
+export const httpEndpoint = obj({
+  id: str,
+  label: str,
+  backend: oneOf('anthropic', 'openAiCompat'),
+  baseUrl: str,
+  model: str,
+  requiresApiKey: bool,
+  jsonMode: oneOf('schema', 'object', 'none'),
+  maxOutputTokens: int
+});
+
+export const reviewSettings = obj({
+  backend: oneOf('cli', 'anthropic', 'openAiCompat'),
+  endpoints: arr(httpEndpoint),
+  activeEndpoint: nullable(str),
+  maxInputTokensPerCall: int,
+  maxTotalInputTokens: int,
+  maxFiles: int,
+  concurrency: int
+});
+
 export const aiState = obj({
   enabled: bool,
   profile: obj({ name: str, kind: oneOf('personal', 'empresa'), isolated: bool }, { rule: str }),
   choice: oneOf('auto', 'claude', 'codex', 'copilot'),
   providers: arr(providerState),
   /** Tope de bytes de contexto que se envía a la IA (informe de cambios incluido). */
-  maxContextBytes: num
+  maxContextBytes: num,
+  /** Ajustes del backend de revisión; nunca contiene claves. */
+  review: reviewSettings
 });
 
 export const contextPreview = obj({

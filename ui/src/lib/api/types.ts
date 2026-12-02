@@ -444,6 +444,52 @@ export type AiProfileKind = 'personal' | 'empresa';
 export type AiAvailability = 'available' | 'missing' | 'failed';
 export type AiLanguage = 'auto' | 'es' | 'en';
 export type AiStyle = 'plain' | 'conventional';
+/** Backend que genera los bloques de una revisión de PR. */
+export type ReviewBackend = 'cli' | 'anthropic' | 'openAiCompat';
+/** Backend HTTP concreto de un endpoint (CLI no es un endpoint HTTP). */
+export type HttpReviewBackend = Exclude<ReviewBackend, 'cli'>;
+/** Salida estructurada que admite un endpoint compatible con OpenAI. */
+export type JsonMode = 'schema' | 'object' | 'none';
+
+/** Endpoint HTTP configurable para la revisión. La clave nunca forma parte de este tipo. */
+export interface HttpEndpoint {
+  id: string;
+  label: string;
+  backend: HttpReviewBackend;
+  baseUrl: string;
+  model: string;
+  /** Los endpoints locales (Ollama/LM Studio) no siempre piden autenticación. */
+  requiresApiKey: boolean;
+  jsonMode: JsonMode;
+  maxOutputTokens: number;
+}
+
+/** Ajustes de revisión que viajan en `AiState.review`, sin secretos. */
+export interface ReviewSettings {
+  backend: ReviewBackend;
+  endpoints: HttpEndpoint[];
+  activeEndpoint: string | null;
+  maxInputTokensPerCall: number;
+  maxTotalInputTokens: number;
+  maxFiles: number;
+  concurrency: number;
+}
+
+/** Identifica un endpoint para operaciones de clave y prueba de conexión. */
+export interface AiEndpointRequest {
+  profile: AiProfileKind;
+  endpointId: string;
+}
+
+/** La clave viaja una sola vez hacia Rust; la UI la borra del campo al guardar. */
+export interface AiSetApiKeyRequest extends AiEndpointRequest {
+  key: string;
+}
+
+/** Resultado de `ai_test_endpoint`; en Anthropic no hay `/models` y viene vacío. */
+export interface AiEndpointTest {
+  models: string[];
+}
 
 export interface ProviderState {
   id: AiProviderId | string;
@@ -474,6 +520,8 @@ export interface AiState {
   providers: ProviderState[];
   /** Tope de bytes de contexto que se envía a la IA (informe de cambios incluido). */
   maxContextBytes: number;
+  /** Ajustes del backend HTTP de la revisión. */
+  review: ReviewSettings;
 }
 
 export interface AiSettingsPatch {
@@ -490,6 +538,8 @@ export interface AiSettingsPatch {
   isolated?: boolean;
   /** Tope de bytes de contexto que se manda a la IA (4 000 – 4 000 000). */
   maxContextBytes?: number;
+  /** Configuración completa del backend HTTP de revisión. No contiene claves. */
+  review?: ReviewSettings;
 }
 
 export type ExcludedReason = 'sensitive' | 'binary' | 'too-large';
@@ -748,7 +798,11 @@ export const API_ERROR_CODES = [
   'RATE_LIMITED',
   'NETWORK',
   'CONFLICT',
-  'INVALID_MODEL'
+  'INVALID_MODEL',
+  'AI_KEYRING_UNAVAILABLE',
+  'AI_API_KEY_MISSING',
+  'AI_ENDPOINT_INVALID',
+  'AI_HTTP'
 ] as const;
 
 /**
@@ -782,7 +836,11 @@ export const CODES_ADDED_IN_WAVE_2: readonly ApiErrorCode[] = [
   'POLICY',
   'RATE_LIMITED',
   'NETWORK',
-  'CONFLICT'
+  'CONFLICT',
+  'AI_KEYRING_UNAVAILABLE',
+  'AI_API_KEY_MISSING',
+  'AI_ENDPOINT_INVALID',
+  'AI_HTTP'
 ];
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];

@@ -75,6 +75,8 @@ export class SettingsPanel {
   cli = $state.raw<CliStatus[] | null>(null);
   cliLoading = $state(false);
   aiBusy = $state(false);
+  /** Último error al cambiar ajustes de IA (la sección de revisión lo muestra junto al campo). */
+  lastAiError = $state.raw<ApiError | null>(null);
   /** Cuenta activa de cada proveedor en el perfil elegido (la informa el propio CLI; RF-IA12). */
   accounts = $state.raw<AiAccounts | null>(null);
   accountsLoading = $state(false);
@@ -358,6 +360,7 @@ export class SettingsPanel {
 
   async patchAi(patch: AiSettingsPatch): Promise<boolean> {
     this.aiBusy = true;
+    this.lastAiError = null;
     try {
       this.ai = await this.api.aiUpdateSettings({ ...patch });
       void this.loadEffective();
@@ -368,7 +371,8 @@ export class SettingsPanel {
       }
       return true;
     } catch (e) {
-      toasts.error(t('ai.settingsFailed'), e);
+      this.lastAiError = toApiError(e);
+      toasts.error(t('ai.settingsFailed'), this.lastAiError);
       return false;
     } finally {
       this.aiBusy = false;
