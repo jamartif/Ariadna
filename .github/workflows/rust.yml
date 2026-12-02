@@ -28,6 +28,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Dependencias del llavero (Secret Service)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - run: cargo fmt --all --check
       # `ariadna-app` (Tauri) necesita WebKitGTK, que este runner no trae: se prueba en macOS y Windows.
       - run: cargo clippy --workspace --exclude ariadna-app --all-targets -- -D warnings
@@ -43,6 +45,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Dependencias del llavero (Secret Service)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - name: git config para los tests
         shell: bash
         run: |
