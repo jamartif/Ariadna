@@ -262,4 +262,7 @@ con el motivo; sin Work Items (Read) → se revisa sin work items; nunca se abor
 
 **Pendiente de Javier:** PAT real de Azure DevOps con los scopes de la tabla y un proyecto de
 prueba; con ellos, ejecutar cada `curl` y rellenar el veredicto de cada casilla (OK/FALLO + fecha).
+El guion de solo lectura y el checklist de humo están en
+[`verificacion-azure-devops.md`](verificacion-azure-devops.md); `scripts/verificar-azure-devops.sh`
+recoge las respuestas sin ejecutar ninguna escritura.
 
