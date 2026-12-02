@@ -3,6 +3,7 @@
 
 mod common;
 
+use ariadna_git::GitError;
 use common::{os, plain_engine, TestRepo};
 
 #[tokio::test]
@@ -385,4 +386,140 @@ async fn el_panel_lista_exactamente_las_mismas_referencias_que_git() {
     let head_shas: Vec<&str> = head.iter().map(|c| c.sha.as_str()).collect();
     assert!(!head_shas.contains(&pull.as_str()));
     assert!(!head_shas.contains(&wt_head.as_str()));
+}
+
+/// `log_ref_page`: el historial de una rama (local o remota) sin hacer checkout, y un error claro
+/// con una referencia que no existe (la interfaz no se puede quedar cargando). Incluye argumentos
+/// que git interpretaría como opciones o rangos: tienen que rechazarse **antes** de ejecutar git.
+#[tokio::test]
+async fn el_historial_por_referencia_no_toca_head_y_falla_claro_con_una_inexistente() {
+    let t = TestRepo::with_initial_commit();
+    let base = t.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    t.git(&["checkout", "-q", "-b", "otra"]);
+    t.write("otra.txt", b"otra\n");
+    t.git(&["add", "-A"]);
+    t.git(&["commit", "-q", "-m", "commit en otra"]);
+    let punta = t.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    // Una «remota» simulada: refs/remotes/origin/otra apunta a la misma punta.
+    t.git(&["update-ref", "refs/remotes/origin/otra", &punta]);
+    t.git(&["checkout", "-q", "-"]);
+
+    let engine = plain_engine();
+    let repo = engine.open_repository(t.path()).await.unwrap();
+    let head = engine.log_page(&repo, 0, 10).await.unwrap();
+    assert!(
+        head.iter().all(|c| c.sha != punta),
+        "HEAD no ve el commit de la otra rama"
+    );
+
+    let local = engine.log_ref_page(&repo, "otra", 0, 10).await.unwrap();
+    assert_eq!(local.first().map(|c| c.sha.as_str()), Some(punta.as_str()));
+    assert!(local.iter().any(|c| c.sha == base));
+    let remota = engine
+        .log_ref_page(&repo, "origin/otra", 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(remota.first().map(|c| c.sha.as_str()), Some(punta.as_str()));
+    // Paginar con `skip` salta commits.
+    let tras = engine.log_ref_page(&repo, "otra", 1, 10).await.unwrap();
+    assert_eq!(tras.first().map(|c| c.sha.as_str()), Some(base.as_str()));
+
+    assert!(engine
+        .log_ref_page(&repo, "no-existe", 0, 10)
+        .await
+        .is_err());
+
+    // Una referencia que parece una opción de git no puede llegar a `git log`. Se comprueba con una
+    // ruta **temporal de verdad** (no `/tmp/x`, que no existe en Windows) y se exige que git no haya
+    // escrito el archivo: sin esa comprobación, el test pasaba aunque la validación fallara por otro
+    // motivo.
+    let dir = tempfile::tempdir().unwrap();
+    let salida = dir.path().join("no-debe-existir.txt");
+    let inyeccion = format!("--output={}", salida.to_str().unwrap());
+    assert!(
+        engine.log_ref_page(&repo, &inyeccion, 0, 10).await.is_err(),
+        "una opción de git se rechaza"
+    );
+    assert!(
+        !salida.exists(),
+        "git no debe escribir el archivo de --output"
+    );
+
+    // `-` (stdin) y un rango (`HEAD..otra`) tampoco son nombres de referencia.
+    assert!(engine.log_ref_page(&repo, "-", 0, 10).await.is_err());
+    assert!(engine
+        .log_ref_page(&repo, "HEAD..otra", 0, 10)
+        .await
+        .is_err());
+    // Un salto de línea en la «referencia» es una inyección de argumentos disfrazada.
+    let salida2 = dir.path().join("no-debe-existir-2.txt");
+    let inyeccion2 = format!("otra\n--output={}", salida2.to_str().unwrap());
+    assert!(engine
+        .log_ref_page(&repo, &inyeccion2, 0, 10)
+        .await
+        .is_err());
+    assert!(
+        !salida2.exists(),
+        "el salto de línea no debe colar la opción"
+    );
+}
+
+/// `log_ref_page` resuelve la referencia a un commit **antes** de pedir el historial, así
+/// que un rev con `:` no puede colarse como si fuera una rama: `HEAD:README.md` nombra un
+/// blob (el contenido de un fichero) y `:/texto` es una búsqueda por mensaje, y ninguno de
+/// los dos tiene por qué ser un commit. Antes del arreglo la lista negra no cubría el `:`
+/// y git aceptaba ambos. También se comprueba que una referencia buena sigue devolviendo
+/// su página (el camino normal no se rompe).
+#[tokio::test]
+async fn el_historial_por_referencia_rechaza_revs_con_dos_puntos_que_no_son_commits() {
+    let t = TestRepo::with_initial_commit();
+    let base = t.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    t.git(&["checkout", "-q", "-b", "otra"]);
+    t.write("otra.txt", b"otra\n");
+    t.git(&["add", "-A"]);
+    t.git(&["commit", "-q", "-m", "commit en otra"]);
+    let punta = t.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    t.git(&["checkout", "-q", "main"]);
+
+    let engine = plain_engine();
+    let repo = engine.open_repository(t.path()).await.unwrap();
+
+    // `HEAD:README.md` apunta al BLOB del fichero, no a un commit: tiene que rechazarse
+    // con `InvalidReference`, y no devolver «el historial de un fichero» ni nada parecido.
+    match engine.log_ref_page(&repo, "HEAD:README.md", 0, 10).await {
+        Err(GitError::InvalidReference(r)) => assert_eq!(r, "HEAD:README.md"),
+        otra_cosa => panic!("HEAD:README.md debe rechazarse, salió: {otra_cosa:?}"),
+    }
+
+    // `:/texto` busca un commit por su mensaje. Con la resolución previa se rechaza (no es
+    // una referencia); y si una versión de git llegara a resolverla, lo devuelto tendría
+    // que ser un commit de verdad: SHA de 40 hex y presente en el repo. Nunca un blob ni
+    // una búsqueda inesperada.
+    // El primero (con espacios) lo rechaza la validación de argumento; el segundo llega
+    // hasta el rev-parse y es el que ejercita la resolución de verdad.
+    for rev in [":/commit en otra", ":/commit"] {
+        match engine.log_ref_page(&repo, rev, 0, 10).await {
+            Err(GitError::InvalidReference(_)) => {}
+            Ok(commits) => {
+                for c in &commits {
+                    assert_eq!(c.sha.len(), 40, "el SHA tiene que ser de 40 hex: {}", c.sha);
+                    assert!(c.sha.bytes().all(|b| b.is_ascii_hexdigit()));
+                    // Presente en el repo: si el objeto no existe como commit, `cat-file -e`
+                    // falla el test.
+                    t.git(&["cat-file", "-e", &format!("{}^{{commit}}", c.sha)]);
+                }
+            }
+            otra_cosa => panic!("{rev} debe rechazarse o dar commits reales, salió: {otra_cosa:?}"),
+        }
+    }
+
+    // El camino normal no se rompe: una referencia buena sigue devolviendo su página
+    // (ahora al log le llega el SHA resuelto, no el nombre).
+    let local = engine.log_ref_page(&repo, "otra", 0, 10).await.unwrap();
+    assert_eq!(local.first().map(|c| c.sha.as_str()), Some(punta.as_str()));
+    assert!(local.iter().any(|c| c.sha == base));
+    let tras = engine.log_ref_page(&repo, "otra", 1, 10).await.unwrap();
+    assert_eq!(tras.first().map(|c| c.sha.as_str()), Some(base.as_str()));
+    let head = engine.log_ref_page(&repo, "HEAD", 0, 10).await.unwrap();
+    assert_eq!(head.first().map(|c| c.sha.as_str()), Some(base.as_str()));
 }

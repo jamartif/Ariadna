@@ -6,6 +6,9 @@ import type { TabState } from './tab.svelte';
 /** Commits por página (el backend admite hasta 500). */
 export const PAGE_SIZE = 100;
 
+/** Tope de espera de `focusBranch` a que termine una carga en curso (ms). */
+const FOCUS_WAIT_MS = 10_000;
+
 /**
  * Historial de UNA pestaña: lista paginada (carga la página siguiente al llegar al final),
  * grafo de ramas incremental, búsqueda global (en Rust, sobre todo el historial), y el
@@ -37,7 +40,13 @@ export class HistoryController {
   /** Frontera del historial cargado: el cursor de `logPage` (ver `util/cursor.ts`). */
   private frontier = new Frontier();
   private gen = 0;
+  private focusSeq = 0;
   private detailGen = 0;
+  /**
+   * Promesa de la carga en curso (`reload`/`loadMore`). `focusBranch` la espera con `await` en vez
+   * de sondear `loading`: si una carga se quedara colgada, el sondeo no tenía final.
+   */
+  private inflight: Promise<void> | null = null;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private loadedRevision = -1;
 
@@ -66,6 +75,18 @@ export class HistoryController {
 
   /** Recarga desde cero (la selección se conserva si el commit sigue existiendo). */
   async reload(): Promise<void> {
+    const run = this.runReload();
+    // `runReload` no tiene guard de entrada: siempre arranca una carga, así que aquí sí es
+    // correcto asignar `inflight` incondicionalmente (a diferencia de `loadMore`).
+    this.inflight = run;
+    try {
+      await run;
+    } finally {
+      if (this.inflight === run) this.inflight = null;
+    }
+  }
+
+  private async runReload(): Promise<void> {
     const mine = ++this.gen;
     this.loading = true;
     // Una página siguiente en vuelo queda descartada (`gen`) y su `finally` ya no la libera: sin
@@ -96,7 +117,24 @@ export class HistoryController {
 
   /** Carga la página siguiente. */
   async loadMore(): Promise<void> {
-    if (this.loading || this.loadingMore || !this.hasMore) return;
+    const run = this.runLoadMore();
+    try {
+      await run;
+    } finally {
+      if (this.inflight === run) this.inflight = null;
+    }
+  }
+
+  private runLoadMore(): Promise<void> {
+    // Guard antes de registrar `inflight`: una llamada que no pagina no debe pisar la promesa en
+    // vuelo, que `waitIdle` sigue esperando (la de la carga de verdad).
+    if (this.loading || this.loadingMore || !this.hasMore) return Promise.resolve();
+    const run = this.loadNextPage();
+    this.inflight = run;
+    return run;
+  }
+
+  private async loadNextPage(): Promise<void> {
     const mine = this.gen;
     this.loadingMore = true;
     try {
@@ -163,6 +201,8 @@ export class HistoryController {
   async focusBranch(name: string | null, tipSha?: string): Promise<void> {
     const changed = name !== this.ref;
     this.ref = name;
+    // Dos ramas pinchadas seguidas: solo la última puede elegir la selección.
+    const mine = ++this.focusSeq;
     if (this.scope === 'current') {
       if (!changed) return;
       this.selected = null;
@@ -172,14 +212,39 @@ export class HistoryController {
     // Solo al pinchar otra rama: un snapshot nuevo no debe devolver la selección al último commit.
     if (!changed || !name || !tipSha) return;
     // Grafo completo: el commit puede no estar en las páginas cargadas; se pagina hasta dar con él.
+    // La espera tiene tope (`FOCUS_WAIT_MS`): se compara con `deadline` en cada vuelta, y el
+    // `focusSeq` cancela la espera si se pincha otra rama por el medio.
+    const deadline = Date.now() + FOCUS_WAIT_MS;
     for (let i = 0; i < 40 && !this.commits.some((c) => c.sha === tipSha) && this.hasMore; i++) {
-      if (this.loading) return;
+      if (!(await this.waitIdle(mine, deadline))) return;
       await this.loadMore();
     }
+    if (mine !== this.focusSeq) return;
     const tip = this.commits.find((c) => c.sha === tipSha);
     if (!tip) return;
     await this.select(tip);
     this.reveal = { sha: tipSha, seq: (this.reveal?.seq ?? 0) + 1 };
+  }
+
+  /**
+   * Espera a que no haya ninguna carga en curso. Devuelve `false` cuando hay que abandonar: otra
+   * rama se pinchó por el medio (`focusSeq`) o se pasó el tope de tiempo.
+   */
+  private async waitIdle(mine: number, deadline: number): Promise<boolean> {
+    while (this.inflight || this.loading || this.loadingMore) {
+      if (mine !== this.focusSeq || Date.now() > deadline) return false;
+      const p = this.inflight;
+      if (p) {
+        // El error de una carga ya queda en `error`/`loading`; aquí solo se espera a que acabe,
+        // pero compitiendo con el tiempo que queda: si la promesa no se resuelve nunca, el bucle
+        // vuelve a comprobar `deadline` en vez de quedarse colgado en el `await`.
+        const left = deadline - Date.now();
+        await Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(r, Math.max(0, left)))]);
+      } else {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+    }
+    return mine === this.focusSeq;
   }
 
   /** Cambia el ámbito del historial (`all` = grafo completo) y recarga desde cero. */
