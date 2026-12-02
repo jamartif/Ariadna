@@ -86,6 +86,44 @@ impl LlmBackend for OpenAiCompatBackend {
     async fn complete_raw(&self, req: LlmRequest) -> Result<String, AiError> {
         let endpoint = self.client.endpoint();
         let key = self.api_key()?;
+        let modes = match (endpoint.json_mode, req.schema.is_some()) {
+            (JsonMode::Schema, true) => vec![JsonMode::Schema, JsonMode::Object, JsonMode::None],
+            (JsonMode::Schema, false) | (JsonMode::Object, _) => {
+                vec![JsonMode::Object, JsonMode::None]
+            }
+            (JsonMode::None, _) => vec![JsonMode::None],
+        };
+        let mut last_rejection = None;
+        for mode in modes {
+            match self
+                .request_with_mode(&req, key.as_ref().map(|key| key.as_str()), mode)
+                .await
+            {
+                Ok(text) => return Ok(text),
+                Err(error @ AiError::Http { status, .. })
+                    if mode != JsonMode::None && matches!(status, 400 | 404 | 422) =>
+                {
+                    // Hay servidores compatibles que no aceptan `json_schema` o `json_object`.
+                    // La escalera termina en texto plano; el pipeline sigue validando cada JSON.
+                    last_rejection = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_rejection.unwrap_or_else(|| {
+            AiError::BadOutput("el endpoint no aceptó ningún modo de salida".into())
+        }))
+    }
+}
+
+impl OpenAiCompatBackend {
+    async fn request_with_mode(
+        &self,
+        req: &LlmRequest,
+        key: Option<&str>,
+        mode: JsonMode,
+    ) -> Result<String, AiError> {
+        let endpoint = self.client.endpoint();
         let base = endpoint.normalized_base_url()?;
         let url = if base
             .path()
@@ -109,8 +147,8 @@ impl LlmBackend for OpenAiCompatBackend {
             "stream": true,
             "max_tokens": endpoint.max_output_tokens,
         });
-        if let JsonMode::Schema = endpoint.json_mode {
-            if let Some(schema) = req.schema {
+        if let JsonMode::Schema = mode {
+            if let Some(schema) = req.schema.as_ref() {
                 body["response_format"] = json!({
                     "type": "json_schema",
                     "json_schema": {
@@ -119,19 +157,13 @@ impl LlmBackend for OpenAiCompatBackend {
                         "schema": schema,
                     }
                 });
-            } else {
-                body["response_format"] = json!({ "type": "json_object" });
             }
-        } else if let JsonMode::Object = endpoint.json_mode {
+        } else if let JsonMode::Object = mode {
             body["response_format"] = json!({ "type": "json_object" });
         }
         let mut response = self
             .client
-            .checked(
-                self.client
-                    .post_json(url, key.as_ref().map(|key| key.as_str()), &body),
-                key.as_ref().map_or("", |key| key.as_str()),
-            )
+            .checked(self.client.post_json(url, key, &body), key.unwrap_or(""))
             .await?;
         let mut parser = SseParser::new();
         let mut text = String::new();

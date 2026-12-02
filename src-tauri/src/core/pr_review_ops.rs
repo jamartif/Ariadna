@@ -24,8 +24,7 @@ use std::sync::Arc;
 use ariadna_ai::prompt::is_sensitive_path;
 use ariadna_ai::{
     AiError, AnthropicBackend, CallContext, CliBackend, EndpointConfig, HttpEndpoint, LlmBackend,
-    LlmRequest, OpenAiCompatBackend, ProviderId, ReviewBackend, ReviewSettings, SecretStore,
-    SystemSecrets,
+    LlmRequest, OpenAiCompatBackend, ProviderId, ReviewBackend, ReviewSettings,
 };
 use ariadna_git::GitPath;
 use ariadna_hosting::{FilePatch, MergeStatus, ThreadAnchor};
@@ -144,7 +143,21 @@ impl AppCore {
         // endpoints HTTP tienen su propia clave por perfil y no pasan por el plan del CLI.
         let (files, excluded, context_bytes) = consent_preview(&patches);
         let http_endpoint = selected_http_endpoint(&st.settings.review)?;
-        if http_endpoint.is_none() {
+        if let Some(endpoint) = http_endpoint.as_ref() {
+            self.ai_ask_review_consent(
+                endpoint,
+                st.active_profile,
+                Consent {
+                    files: &files,
+                    excluded,
+                    context_bytes,
+                    purpose: Purpose::PullRequestReview,
+                },
+                run,
+            )
+            .await?;
+            st = svc.snapshot_with(rule.as_ref());
+        } else {
             if let Plan::NeedConsent(provider) = svc.plan(&st)? {
                 self.ai_ask_consent(
                     provider,
@@ -176,7 +189,7 @@ impl AppCore {
         let (base, backend_label): (Arc<dyn LlmBackend>, String) =
             if let Some(endpoint) = http_endpoint {
                 let label = format!("{}:{}", endpoint.backend.display_name(), endpoint.model);
-                let secrets: Arc<dyn SecretStore> = Arc::new(SystemSecrets);
+                let secrets = self.review_secret_store();
                 let config = EndpointConfig::new(endpoint.clone()).with_cancel(run.token.clone());
                 let backend: Arc<dyn LlmBackend> = match endpoint.backend {
                     ReviewBackend::Anthropic => Arc::new(AnthropicBackend::new(
@@ -778,7 +791,7 @@ fn comentario_ipc(c: &ReviewComment) -> AiReviewComment {
 
 /// Error del pipeline al código estable del contrato (sin crear códigos nuevos):
 /// `AI_REVIEW_TOO_LARGE` tal cual; el resto cae en los ya existentes.
-fn review_error(e: ReviewError) -> ApiError {
+pub(crate) fn review_error(e: ReviewError) -> ApiError {
     match e {
         ReviewError::TooLarge => ApiError::ai_review_too_large(None),
         ReviewError::Cancelled => ApiError::new(
@@ -796,5 +809,6 @@ fn review_error(e: ReviewError) -> ApiError {
             format!("El backend de IA falló durante la revisión: {m}"),
             Some(m),
         ),
+        ReviewError::BackendError(error) => error.into(),
     }
 }

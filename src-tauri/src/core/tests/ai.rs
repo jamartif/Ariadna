@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ariadna_ai::resolve::SearchEnv;
+use ariadna_ai::{HttpEndpoint, JsonMode, ReviewBackend, ReviewSettings};
 
 use super::{wait_until, Env};
 use crate::core::api::{AiCommitOptions, AiSettingsPatch, ApiSessionEventKind, AppEvent};
@@ -491,6 +492,48 @@ fn account_script(dump: &Path) -> String {
 
 async fn patch(ai: &Ai, p: AiSettingsPatch) -> crate::core::api::AiState {
     ai.env.core.ai_update_settings(p).await.unwrap()
+}
+
+#[tokio::test]
+async fn la_clave_de_sesion_no_llega_a_ajustes_eventos_ni_errores() {
+    const SECRET: &str = "sk-sesion-que-no-debe-filtrarse";
+    let ai = Ai::new(ok_script).await;
+    let endpoint = HttpEndpoint {
+        id: "nan".into(),
+        label: "NaN".into(),
+        backend: ReviewBackend::OpenAiCompat,
+        base_url: "https://api.nan.builders/v1".into(),
+        model: "modelo".into(),
+        requires_api_key: true,
+        json_mode: JsonMode::Schema,
+        max_output_tokens: 512,
+    };
+    let review = ReviewSettings {
+        backend: ReviewBackend::OpenAiCompat,
+        endpoints: vec![endpoint],
+        active_endpoint: Some("nan".into()),
+        ..ReviewSettings::default()
+    };
+    patch(
+        &ai,
+        AiSettingsPatch {
+            review: Some(review),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await;
+    assert!(ai
+        .env
+        .core
+        .ai_set_session_api_key("personal", "nan", SECRET)
+        .unwrap());
+    let store = ai.env.core.review_secret_store();
+    assert_eq!(store.api_key("personal", "nan").unwrap().as_str(), SECRET);
+    let state = ai.env.core.ai_state(&ai.tab).await.unwrap();
+    let settings = std::fs::read_to_string(ai.env.data.join("ai-settings.json")).unwrap();
+    assert!(!serde_json::to_string(&state).unwrap().contains(SECRET));
+    assert!(!settings.contains(SECRET));
+    assert!(!format!("{:?}", ai.env.sink.all()).contains(SECRET));
 }
 
 async fn use_claude_in(ai: &Ai, profile: &str) {

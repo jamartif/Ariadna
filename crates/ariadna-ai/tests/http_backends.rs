@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ariadna_ai::{
-    AnthropicBackend, EndpointConfig, HttpEndpoint, JsonMode, LlmBackend, LlmRequest,
+    AiError, AnthropicBackend, EndpointConfig, HttpEndpoint, JsonMode, LlmBackend, LlmRequest,
     OpenAiCompatBackend, ReviewBackend, SecretStore, SessionSecrets,
 };
 use serde_json::json;
@@ -44,6 +44,30 @@ fn secrets() -> Arc<dyn SecretStore> {
     let store = SessionSecrets::new();
     store.set_api_key("personal", "wiremock", KEY).unwrap();
     Arc::new(store)
+}
+
+struct KeyringCaido;
+
+impl SecretStore for KeyringCaido {
+    fn set_api_key(&self, _profile: &str, _endpoint_id: &str, _key: &str) -> Result<(), AiError> {
+        Err(AiError::KeyringUnavailable {
+            detail: "bloqueado".into(),
+        })
+    }
+    fn api_key(
+        &self,
+        _profile: &str,
+        _endpoint_id: &str,
+    ) -> Result<zeroize::Zeroizing<String>, AiError> {
+        Err(AiError::KeyringUnavailable {
+            detail: "bloqueado".into(),
+        })
+    }
+    fn delete_api_key(&self, _profile: &str, _endpoint_id: &str) -> Result<(), AiError> {
+        Err(AiError::KeyringUnavailable {
+            detail: "bloqueado".into(),
+        })
+    }
 }
 
 #[tokio::test]
@@ -146,6 +170,21 @@ async fn sin_clave_no_llama_al_servidor() {
 }
 
 #[tokio::test]
+async fn un_llavero_no_disponible_conserva_su_error() {
+    let server = MockServer::start().await;
+    let backend = OpenAiCompatBackend::new(
+        EndpointConfig::new(endpoint(&server, ReviewBackend::OpenAiCompat)),
+        Arc::new(KeyringCaido),
+        "personal",
+    )
+    .unwrap();
+    assert!(matches!(
+        backend.complete_raw(request()).await.unwrap_err(),
+        AiError::KeyringUnavailable { .. }
+    ));
+}
+
+#[tokio::test]
 async fn un_401_redacta_la_clave_que_el_servidor_repitiese() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -212,4 +251,46 @@ async fn cancelar_corta_la_peticion_http_en_vuelo() {
     cancel.cancel();
     let error = tarea.await.unwrap().unwrap_err();
     assert!(matches!(error, ariadna_ai::AiError::Cancelled));
+}
+
+#[tokio::test]
+async fn si_el_servidor_rechaza_json_schema_cae_a_json_object() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_partial_json(json!({
+            "response_format": { "type": "json_schema" }
+        })))
+        .respond_with(ResponseTemplate::new(400).set_body_string("json_schema no soportado"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_partial_json(json!({
+            "response_format": { "type": "json_object" }
+        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"summary\\\":\\\"ok\\\"}\"}}]}\n\n",
+                    "data: [DONE]\n\n"
+                )),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let backend = OpenAiCompatBackend::new(
+        EndpointConfig::new(endpoint(&server, ReviewBackend::OpenAiCompat)),
+        secrets(),
+        "personal",
+    )
+    .unwrap();
+    let answer = backend.complete_raw(request()).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&answer).unwrap()["summary"],
+        "ok"
+    );
 }

@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use ariadna_ai::{CommitLanguage, CommitStyle, ProfileKind, ProviderChoice, ProviderId};
+use ariadna_ai::{
+    CommitLanguage, CommitStyle, ProfileKind, ProviderChoice, ProviderId, ReviewSettings,
+};
 use ariadna_git::{
     AmendRefusal, Branch, ConflictFile, DiffHunk, DiffLine, GitPath, GitStatus, IntegrationState,
     RecentRepository, Remote, SessionEvent, SessionEventKind, SessionState, Snapshot,
@@ -688,6 +690,7 @@ pub struct AiState {
     pub providers: Vec<AiProviderState>,
     /// Tope de bytes de contexto que se envía a la IA (lo usa el informe de cambios).
     pub max_context_bytes: usize,
+    pub review: ReviewSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -721,6 +724,8 @@ pub struct AiSettingsPatch {
     pub isolated: Option<bool>,
     /// Tope de bytes de contexto que se manda a la IA (informe de cambios incluido).
     pub max_context_bytes: Option<usize>,
+    /// Configuración completa del backend HTTP de revisión. No contiene claves.
+    pub review: Option<ReviewSettings>,
 }
 
 /// Modelo elegido para un proveedor (`None` = el que use el CLI por defecto).

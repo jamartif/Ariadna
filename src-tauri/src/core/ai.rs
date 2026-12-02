@@ -26,7 +26,8 @@ use ariadna_ai::resolve::{resolve_binary, SearchEnv};
 use ariadna_ai::{
     is_valid_model_name, suggested_models, AiContextPolicy, AiError, AiProvider, AiSettings,
     Availability, CallContext, CliProvider, CliProviderConfig, CommitLanguage, CommitOptions,
-    ProviderChoice, ProviderId, DEFAULT_MAX_CONTEXT_BYTES,
+    HttpEndpoint, ProviderChoice, ProviderId, SecretStore, SessionSecrets, SystemSecrets,
+    DEFAULT_MAX_CONTEXT_BYTES,
 };
 use ariadna_git::{
     CommandKind, ConflictFile, ConflictKind, ConflictSide, DiffScope, FileDiff, GitPath,
@@ -392,6 +393,12 @@ impl AiService {
             }
             next.settings.max_context_bytes = bytes;
         }
+        if let Some(review) = &patch.review {
+            let mut review = review.clone();
+            review.validate()?;
+            review.sanitize();
+            next.settings.review = review;
+        }
         if let Some(b) = &patch.binary_path {
             let id = parse_provider(&b.id)?;
             let path = b
@@ -437,6 +444,19 @@ impl AiService {
         if let Err(e) = self.shared.store.save(&next) {
             // La decisión vale para esta sesión; se vuelve a preguntar en la próxima.
             eprintln!("no se pudo guardar el consentimiento de IA: {e}");
+        }
+        *guard = next;
+    }
+
+    fn grant_review_consent(&self, kind: ProfileKind, endpoint_id: &str) {
+        let mut guard = lock(&self.shared.state);
+        let mut next = guard.clone();
+        match kind {
+            ProfileKind::Personal => next.personal.grant_review_consent(endpoint_id),
+            ProfileKind::Empresa => next.empresa.grant_review_consent(endpoint_id),
+        }
+        if let Err(error) = self.shared.store.save(&next) {
+            eprintln!("no se pudo guardar el consentimiento del endpoint HTTP: {error}");
         }
         *guard = next;
     }
@@ -1066,6 +1086,7 @@ pub(crate) fn compose_state(st: &StoredAi, avail: &[(ProviderId, Availability)])
         choice: st.settings.provider,
         providers,
         max_context_bytes: st.settings.max_context_bytes,
+        review: st.settings.review.clone(),
     }
 }
 
@@ -1321,6 +1342,69 @@ impl AppCore {
         self.ai().update(&patch)?;
         let rule = patch.tab_id.as_deref().and_then(|t| self.rule_for_tab(t));
         Ok(self.ai_state_now(rule.as_ref()).await)
+    }
+
+    /// Guarda una clave en el llavero. El valor no vuelve nunca al llamador ni a los eventos.
+    pub fn ai_set_api_key(&self, profile: &str, endpoint_id: &str, key: &str) -> ApiResult<bool> {
+        self.validate_review_key(profile, endpoint_id, key)?;
+        SystemSecrets.set_api_key(profile.trim(), endpoint_id.trim(), key)?;
+        Ok(true)
+    }
+
+    /// Guarda una clave solo en memoria. Desaparece al cerrar Ariadna y nunca toca disco.
+    pub fn ai_set_session_api_key(
+        &self,
+        profile: &str,
+        endpoint_id: &str,
+        key: &str,
+    ) -> ApiResult<bool> {
+        self.validate_review_key(profile, endpoint_id, key)?;
+        self.inner
+            .review_session_secrets
+            .set_api_key(profile.trim(), endpoint_id.trim(), key)?;
+        Ok(true)
+    }
+
+    fn validate_review_key(&self, profile: &str, endpoint_id: &str, key: &str) -> ApiResult<()> {
+        parse_profile(profile)?;
+        let key = key.trim();
+        if key.is_empty() || key.len() > 16_384 || key.chars().any(char::is_control) {
+            return Err(ApiError::new(
+                "INVALID_REFERENCE",
+                "la clave de API no puede estar vacía, contener controles ni superar 16 KiB",
+                None,
+            ));
+        }
+        if endpoint_id.trim().is_empty() || endpoint_id.len() > 64 {
+            return Err(ApiError::new(
+                "AI_ENDPOINT_INVALID",
+                "el identificador del endpoint no es válido",
+                None,
+            ));
+        }
+        let st = self.ai().snapshot();
+        if !st
+            .settings
+            .review
+            .endpoints
+            .iter()
+            .any(|endpoint| endpoint.id == endpoint_id.trim())
+        {
+            return Err(ApiError::new(
+                "AI_ENDPOINT_INVALID",
+                "el endpoint no existe en los ajustes de revisión",
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Llavero nativo con respaldo en las claves exclusivas de esta sesión.
+    pub(crate) fn review_secret_store(&self) -> Arc<dyn SecretStore> {
+        Arc::new(ReviewSecrets {
+            system: SystemSecrets,
+            session: Arc::clone(&self.inner.review_session_secrets),
+        })
     }
 
     /// `ai_preview_context`: lo que se enviaría, sin enviarlo ni preguntar nada.
@@ -2531,6 +2615,106 @@ impl AppCore {
         }
         svc.grant_consent(kind, provider);
         Ok(())
+    }
+
+    /// Consentimiento de un endpoint HTTP. Se pregunta por perfil y endpoint antes de que el
+    /// diff salga del equipo, igual que en el camino CLI.
+    pub(crate) async fn ai_ask_review_consent(
+        &self,
+        endpoint: &HttpEndpoint,
+        kind: ProfileKind,
+        c: Consent<'_>,
+        run: &Run,
+    ) -> ApiResult<()> {
+        let svc = self.ai();
+        let _guard = svc.shared.consent_lock.lock().await;
+        let mut st = svc.snapshot();
+        st.active_profile = kind;
+        // El id solo no basta: cambiar la URL bajo el mismo id debe volver a preguntar.
+        let consent_key = format!("{}|{}", endpoint.id, endpoint.base_url);
+        if st.profile().has_review_consent(&consent_key) {
+            return Ok(());
+        }
+        let total: usize = c.files.iter().map(|file| file.bytes).sum();
+        let mut lines: Vec<String> = c
+            .files
+            .iter()
+            .take(SHOWN_FILES)
+            .map(|file| file.path.to_string_lossy().into_owned())
+            .collect();
+        if c.files.len() > SHOWN_FILES {
+            lines.push(format!("… y {} más", c.files.len() - SHOWN_FILES));
+        }
+        if c.excluded > 0 {
+            lines.push(format!(
+                "(no se envían {} archivo(s): sensibles, binarios o demasiado grandes)",
+                c.excluded
+            ));
+        }
+        let (what, goal, guarantee) = c.purpose.describe();
+        let target = format!("{} ({})", endpoint.label, endpoint.base_url);
+        let message = format!(
+            "Ariadna enviará a {target} {what} para {goal}.\n\n\
+             • {} archivo(s), {} (contexto total: {}).\n\
+             • El contenido sale de tu equipo directamente hacia ese endpoint HTTP.\n\
+             • Se excluyen .env, claves, certificados y binarios, y se ocultan los secretos detectados.\n\
+             • {guarantee}\n\n\
+             Se te pregunta una vez por perfil y endpoint.",
+            c.files.len(),
+            human_size(total),
+            human_size(c.context_bytes),
+        );
+        let title = format!("Enviar contexto a {}", endpoint.label);
+        let detail = lines.join("\n");
+        let accepted = tokio::select! {
+            ok = self.inner.prompter.confirm(&title, &message, &detail) => ok,
+            () = run.token.cancelled() => return Err(AiError::Cancelled.into()),
+        };
+        if !accepted {
+            return Err(ApiError::new(
+                "AI_CONSENT_REQUIRED",
+                format!(
+                    "Falta el consentimiento para enviar contexto a {}.",
+                    endpoint.label
+                ),
+                Some(endpoint.id.clone()),
+            ));
+        }
+        svc.grant_review_consent(kind, &consent_key);
+        Ok(())
+    }
+}
+
+/// Lectura para la revisión: primero el llavero y, si no hay entrada o el llavero no está
+/// disponible, la clave que el usuario guardó solo para esta sesión.
+struct ReviewSecrets {
+    system: SystemSecrets,
+    session: Arc<SessionSecrets>,
+}
+
+impl SecretStore for ReviewSecrets {
+    fn set_api_key(&self, profile: &str, endpoint_id: &str, key: &str) -> Result<(), AiError> {
+        self.system.set_api_key(profile, endpoint_id, key)
+    }
+
+    fn api_key(
+        &self,
+        profile: &str,
+        endpoint_id: &str,
+    ) -> Result<zeroize::Zeroizing<String>, AiError> {
+        match self.system.api_key(profile, endpoint_id) {
+            Ok(key) => Ok(key),
+            Err(AiError::ApiKeyMissing { .. } | AiError::KeyringUnavailable { .. }) => {
+                self.session.api_key(profile, endpoint_id)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn delete_api_key(&self, profile: &str, endpoint_id: &str) -> Result<(), AiError> {
+        let keyring = self.system.delete_api_key(profile, endpoint_id);
+        let session = self.session.delete_api_key(profile, endpoint_id);
+        keyring.and(session)
     }
 }
 

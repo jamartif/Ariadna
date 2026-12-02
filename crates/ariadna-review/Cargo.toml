@@ -16,6 +16,7 @@ tokio-util.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 async-trait.workspace = true
+wiremock = "0.6"
 
 [lints]
 workspace = true

@@ -45,6 +45,8 @@ pub enum ReviewError {
     Cancelled,
     /// El backend LLM falló.
     Backend(String),
+    /// Error de configuración del backend que conserva su código estable (`AI_*`).
+    BackendError(AiError),
 }
 
 impl ReviewError {
@@ -55,6 +57,7 @@ impl ReviewError {
             ReviewError::BadOutput(_) => "AI_REVIEW_BAD_OUTPUT",
             ReviewError::Cancelled => "AI_REVIEW_CANCELLED",
             ReviewError::Backend(_) => "AI_REVIEW_BACKEND_FAILED",
+            ReviewError::BackendError(_) => "AI_REVIEW_BACKEND_FAILED",
         }
     }
 }
@@ -79,6 +82,9 @@ impl fmt::Display for ReviewError {
             ),
             ReviewError::Backend(m) => {
                 write!(f, "El backend de IA falló (AI_REVIEW_BACKEND_FAILED): {m}")
+            }
+            ReviewError::BackendError(error) => {
+                write!(f, "El backend de IA falló: {error}")
             }
         }
     }
@@ -622,10 +628,29 @@ async fn llamar(
             schema: schema.cloned(),
         })
         .await
-        .map_err(|e| match e {
+        .map_err(|error| match error {
             AiError::Cancelled => ReviewError::Cancelled,
+            error if es_error_fatal(&error) => ReviewError::BackendError(error),
             otro => ReviewError::Backend(otro.to_string()),
         })
+}
+
+/// Errores que requieren que el usuario cambie la configuración: se conservan para que la
+/// capa Tauri responda con su código exacto (por ejemplo `AI_KEYRING_UNAVAILABLE`).
+fn es_error_fatal(error: &AiError) -> bool {
+    matches!(
+        error,
+        AiError::NotInstalled { .. }
+            | AiError::NotLoggedIn { .. }
+            | AiError::Quota { .. }
+            | AiError::ConsentRequired { .. }
+            | AiError::ProviderDisabled { .. }
+            | AiError::AiDisabled
+            | AiError::NoProviderAvailable { .. }
+            | AiError::KeyringUnavailable { .. }
+            | AiError::ApiKeyMissing { .. }
+            | AiError::InvalidEndpoint(_)
+    )
 }
 
 /// ¿Es este un error fatal para toda la revisión?
@@ -647,6 +672,9 @@ async fn llamar(
 /// `AiError` en `ariadna-ai`, que son la interfaz que ya ve el usuario y por
 /// tanto se mantienen estables.
 fn es_fatal(e: &ReviewError) -> bool {
+    if matches!(e, ReviewError::BackendError(_)) {
+        return true;
+    }
     let ReviewError::Backend(msg) = e else {
         // TooLarge / BadOutput / Cancelled no son errores de configuración.
         return false;
@@ -1524,7 +1552,7 @@ mod tests {
         let err = run(ctx, &backend, &registro, &cancel)
             .await
             .expect_err("error fatal propagado");
-        assert!(matches!(err, ReviewError::Backend(_)));
+        assert!(matches!(err, ReviewError::BackendError(_)));
         assert_eq!(err.code(), "AI_REVIEW_BACKEND_FAILED");
         assert!(err.to_string().contains("no tiene sesión"));
         // No se intentó ningún bloque más tras el error fatal.

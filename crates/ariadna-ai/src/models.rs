@@ -616,6 +616,39 @@ impl Default for ReviewSettings {
 }
 
 impl ReviewSettings {
+    /// Valida lo que llega por IPC antes de guardarlo. No acepta endpoints HTTP remotos ni
+    /// referencias a un endpoint que no exista.
+    pub fn validate(&self) -> Result<(), AiError> {
+        let mut ids = std::collections::BTreeSet::new();
+        for endpoint in &self.endpoints {
+            endpoint.validate()?;
+            if !ids.insert(endpoint.id.trim()) {
+                return Err(AiError::InvalidEndpoint(format!(
+                    "el identificador «{}» está repetido",
+                    endpoint.id
+                )));
+            }
+        }
+        if self.backend != ReviewBackend::Cli {
+            let id = self.active_endpoint.as_deref().ok_or_else(|| {
+                AiError::InvalidEndpoint("falta elegir el endpoint HTTP activo".into())
+            })?;
+            let endpoint = self
+                .endpoints
+                .iter()
+                .find(|endpoint| endpoint.id == id)
+                .ok_or_else(|| {
+                    AiError::InvalidEndpoint(format!("el endpoint activo «{id}» no existe"))
+                })?;
+            if endpoint.backend != self.backend {
+                return Err(AiError::InvalidEndpoint(
+                    "el backend activo no coincide con el endpoint".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Normaliza lo leído del disco y descarta endpoints inválidos o duplicados.
     pub fn sanitize(&mut self) {
         let mut seen = std::collections::BTreeSet::new();

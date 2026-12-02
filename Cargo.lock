@@ -101,6 +101,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -166,6 +167,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-util",
+ "wiremock",
 ]
 
 [[package]]
