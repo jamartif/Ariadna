@@ -5,6 +5,14 @@ Todos los cambios relevantes de Ariadna se documentan aquí.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto
 usa [versionado semántico](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Corregido
+- **Repos anidados** (#63): «Preparar todo» ya no incluye repositorios anidados, los ignorados se
+  gestionan sin carreras y el historial recuerda sus ajustes por rama.
+- **Revisión con IA** (#65): un timeout en un bloque ya no tira la revisión entera, se gastan menos
+  tokens por llamada y el resumen es funcional.
+
 ## [0.1.0-alpha.18] - 2026-12-01
 
 **Respecto a `v0.1.0-alpha.17`:** primera entrega de la **revisión de pull requests con IA** en
