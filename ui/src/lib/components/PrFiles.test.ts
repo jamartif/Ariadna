@@ -2,6 +2,8 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AiReviewReport } from '$lib/api/prReviewTypes';
+import { aiReviewOf } from '$lib/stores/prReview.svelte';
 import { resetGlobals } from '../../test/helpers';
 import { prTab } from '../../test/prHelpers';
 import PrDetail from './PrDetail.svelte';
@@ -27,6 +29,48 @@ async function openFiles(id = 101, opts: Parameters<typeof prTab>[0] = {}) {
 }
 
 const threadsRegion = () => screen.getByRole('region', { name: 'Comentarios del archivo' });
+
+function draftReport(prId: number, sourceCommit: string | null): AiReviewReport {
+  return {
+    id: 'rev-101-draft',
+    prId,
+    sourceCommit: sourceCommit ?? '',
+    iterationId: 1,
+    createdAt: Date.now(),
+    backend: 'cli:claude',
+    partial: false,
+    checks: { status: 'pass', azure: [], builds: [], local: [], aiBlocking: 0 },
+    synthesis: {
+      summary: 'Informe de prueba.',
+      riskLevel: 'low',
+      intentMatches: 'yes',
+      intentNotes: null,
+      walkthroughGroups: [],
+      missingTests: [],
+      highlights: []
+    },
+    files: [],
+    comments: [
+      {
+        id: 'draft-line-12',
+        path: 'src/lib/api/api.ts',
+        side: 'new',
+        startLine: 12,
+        endLine: 12,
+        anchor: { path: 'src/lib/api/api.ts', line: 12, side: 'new' },
+        onContext: false,
+        category: 'bug',
+        severity: 'major',
+        title: 'Devolver el valor correcto',
+        body: 'La rama devuelve un valor anterior.',
+        suggestion: { replacement: 'return 3;', language: 'ts' },
+        confidence: 0.9
+      }
+    ],
+    stats: { files: 1, blocks: 1, inputTokens: 10, outputTokens: 5, durationMs: 1, truncated: false },
+    excluded: []
+  };
+}
 
 describe('Archivos: diff con comentarios en línea (PR-06)', () => {
   it('lista los archivos con estado y cambios, y enseña el diff del primero con el visor existente', async () => {
@@ -166,6 +210,50 @@ describe('Archivos: diff con comentarios en línea (PR-06)', () => {
     const alert = await screen.findByRole('alert');
     await userEvent.click(within(alert).getByRole('button', { name: 'Reintentar' }));
     expect(await screen.findByRole('list', { name: 'Archivos cambiados' })).toBeInTheDocument();
+  });
+});
+
+describe('Archivos: hallazgos de IA como borradores (F2)', () => {
+  it('los pinta aparte de los hilos, permite ocultarlos y copia exactamente el parche', async () => {
+    const ctx = await openFiles();
+    const review = aiReviewOf(ctx.tab);
+    review.report = draftReport(ctx.pr.detail!.id, ctx.pr.detail!.sourceCommit);
+    review.loaded = true;
+    review.loadedPrId = ctx.pr.detail!.id;
+    const threadsBefore = ctx.pr.threads.length;
+
+    const draft = await screen.findByTestId('pr-ai-inline-draft');
+    expect(draft).toHaveTextContent('IA · borrador');
+    expect(draft).toHaveTextContent('Devolver el valor correcto');
+    expect(draft.closest('.thread')).toBeNull();
+    expect(ctx.pr.threads).toHaveLength(threadsBefore);
+    expect(within(screen.getByRole('list', { name: 'Archivos cambiados' })).getByText('1 hallazgo de IA')).toBeInTheDocument();
+
+    const toggle = screen.getByTestId('pr-files-ai-toggle');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('pr-ai-inline-draft')).toBeNull();
+    expect(within(threadsRegion()).getByText('Buen punto, lo cubro.')).toBeInTheDocument();
+
+    await userEvent.click(toggle);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await userEvent.click(screen.getByRole('button', { name: 'Copiar parche' }));
+    expect(writeText).toHaveBeenCalledWith('return 3;');
+  });
+
+  it('oculta los borradores anclados cuando el informe es de un commit anterior', async () => {
+    const ctx = await openFiles();
+    const review = aiReviewOf(ctx.tab);
+    review.report = draftReport(ctx.pr.detail!.id, 'commit-revisado-anterior');
+    review.loaded = true;
+    review.loadedPrId = ctx.pr.detail!.id;
+
+    await waitFor(() => expect(screen.queryByTestId('pr-ai-inline-draft')).toBeNull());
+    expect(screen.queryByTestId('pr-files-ai-toggle')).toBeNull();
+    expect(within(screen.getByRole('list', { name: 'Archivos cambiados' })).queryByText('1 hallazgo de IA')).toBeNull();
+    expect(within(threadsRegion()).getByText('Buen punto, lo cubro.')).toBeInTheDocument();
   });
 });
 

@@ -10,8 +10,8 @@
 
   let { panel }: { panel: SettingsPanel } = $props();
 
-  const PROVIDERS: { id: Exclude<RemoteProvider, 'other'>; name: MessageKey; write: MessageKey }[] = [
-    { id: 'azure', name: 'settings.accounts.azure', write: 'settings.accounts.write.azure' },
+  const PROVIDERS: { id: Exclude<RemoteProvider, 'other'>; name: MessageKey; write: MessageKey; review?: MessageKey }[] = [
+    { id: 'azure', name: 'settings.accounts.azure', write: 'settings.accounts.write.azure', review: 'settings.accounts.aiReview.azure' },
     { id: 'github', name: 'settings.accounts.github', write: 'settings.accounts.write.github' },
     { id: 'gitlab', name: 'settings.accounts.gitlab', write: 'settings.accounts.write.gitlab' },
     { id: 'bitbucket', name: 'settings.accounts.bitbucket', write: 'settings.accounts.write.bitbucket' }
@@ -89,6 +89,10 @@
               <dd>{t(guide.perms).replace(/^Permisos mínimos:\s*/, '')}</dd>
               <dt>{t('settings.accounts.writePerms')}</dt>
               <dd>{t(p.write)}</dd>
+              {#if p.review}
+                <dt>{t('settings.accounts.reviewPerms')}</dt>
+                <dd>{t(p.review)}</dd>
+              {/if}
             </dl>
           {/if}
         </li>

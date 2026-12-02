@@ -16,6 +16,7 @@
   }: { pr: PullRequestsController; review: PrReviewController; testid?: string } = $props();
 
   const d = $derived(pr.detail);
+  const r = $derived(review.report?.prId === d?.id ? review.report : null);
   const aiEnabled = $derived(pr.tab.ai.state?.enabled === true);
 
   // El estado de la IA se pide la primera vez que aparece el botón (es una llamada sin red).
@@ -27,13 +28,16 @@
     if (review.running) {
       return review.total > 0 ? t('pr.aiReview.progress', { done: review.done, total: review.total }) : t('pr.aiReview.starting');
     }
-    if (review.report) return review.stale ? t('pr.aiReview.reviewAgain') : t('pr.aiReview.viewCount', { n: review.blockingFindings });
+    if (r) {
+      const blocking = r.comments.filter((c) => c.severity === 'critical' || c.severity === 'major').length;
+      return review.stale ? t('pr.aiReview.reviewAgain') : t('pr.aiReview.viewCount', { n: blocking });
+    }
     return t('pr.aiReview.start');
   });
 
   function go() {
     if (!d) return;
-    if (!review.report || review.stale) void review.start(d.id, d.sourceCommit);
+    if (!r || review.stale) void review.start(d.id, d.sourceCommit);
     pr.setView('aiReview');
   }
 </script>
