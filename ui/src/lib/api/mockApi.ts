@@ -27,8 +27,11 @@ import {
   type AiCommitReport,
   type AiCommitSuggestion,
   type AiConflictSuggestion,
+  type AiEndpointRequest,
+  type AiEndpointTest,
   type AiLoginInfo,
   type AiPullRequestSuggestion,
+  type AiSetApiKeyRequest,
   type AiState,
   type SavedReport,
   type AmendDraft,
@@ -59,6 +62,7 @@ import {
   type Remote,
   type RemoteProviderId,
   type RemoteView,
+  type ReviewSettings,
   type SettingsView,
   type Snapshot,
   type StashApplyResult,
@@ -469,6 +473,8 @@ export type MockApi = Api & {
   __openedUrls: () => string[];
   /** Solo pruebas: inicios de sesión de IA pedidos, en orden. */
   __aiLogins: () => AiLoginInfo[];
+  /** Solo pruebas: escrituras de claves pedidas (sin la clave), en orden. */
+  __aiKeyWrites: () => { profile: AiState['profile']['kind']; endpointId: string; sessionOnly: boolean }[];
   /** Solo pruebas: informes de cambios guardados, en orden. */
   __reports: () => { path: string; markdown: string }[];
   /** Solo pruebas: ámbito pedido en cada `logPage`, en orden. */
@@ -496,6 +502,19 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const listeners = new Map<string, Set<(p: never) => void>>();
 
   // ---- IA simulada (ipc.md «Comandos de IA») ----
+  const initialReview: ReviewSettings = {
+    backend: 'cli',
+    endpoints: [],
+    activeEndpoint: null,
+    maxInputTokensPerCall: 60_000,
+    maxTotalInputTokens: 400_000,
+    maxFiles: 150,
+    concurrency: 3
+  };
+  const reviewPref: Record<'personal' | 'empresa', ReviewSettings> = {
+    personal: clone(initialReview),
+    empresa: clone(initialReview)
+  };
   let ai: AiState = {
     enabled: scenario !== 'ai-disabled',
     // `ai-company`: perfil Empresa (repos del trabajo), con Codex y Copilot y sesión compartida.
@@ -509,12 +528,17 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       { id: 'codex', displayName: 'Codex', availability: 'missing', version: null, hint: 'No se encontró el comando «codex»', enabled: true, consented: false, loginCommand: 'codex login', sharesLogin: false, isolated: false, isolationVerified: false, model: null, models: [] },
       { id: 'copilot', displayName: 'Copilot', availability: 'failed', version: '1.0.4', hint: 'Sin sesión iniciada', enabled: true, consented: false, loginCommand: 'copilot login', sharesLogin: true, isolated: false, isolationVerified: false, model: null, models: ['auto'] }
     ],
-    maxContextBytes: 100_000
+    maxContextBytes: 100_000,
+    review: clone(reviewPref.personal)
   };
   /** Aislamiento de sesión por perfil: Personal conserva el login normal, Empresa usa el suyo. */
   const isolationPref: Record<'personal' | 'empresa', boolean> = { personal: false, empresa: true };
   /** Inicios de sesión pedidos (solo pruebas). */
   const aiLogins: AiLoginInfo[] = [];
+  /** Claves guardadas del mock: solo se recuerda si existen, nunca su valor. */
+  const aiKeys = new Set<string>();
+  const aiSessionKeys = new Set<string>();
+  const aiKeyWrites: { profile: AiState['profile']['kind']; endpointId: string; sessionOnly: boolean }[] = [];
   /** Informes de cambios guardados (solo pruebas). */
   const mockReports: { path: string; markdown: string }[] = [];
   /** Ámbito pedido en cada `logPage` (solo pruebas). */
@@ -764,6 +788,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     if (scenario === 'ai-company') {
       out.profile = { name: 'Empresa', kind: 'empresa', isolated: true, rule: 'dev.azure.com' };
       out.providers = out.providers.map((p) => (p.id === 'claude' ? { ...p, enabled: false } : p));
+      out.review = clone(reviewPref.empresa);
       return withIsolation(out);
     }
     const r = tabId ? repos.get(tabId) : undefined;
@@ -773,6 +798,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       out.profile = { name: m.profile === 'empresa' ? 'Empresa' : 'Personal', kind: m.profile, isolated: false, rule: m.pattern };
       out.providers = out.providers.map((p) => (p.id === 'claude' ? { ...p, enabled: m.profile !== 'empresa' } : p));
     }
+    out.review = clone(reviewPref[out.profile.kind]);
     return withIsolation(out);
   }
 
@@ -787,6 +813,37 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const p = ai.providers.find((x) => x.id === provider);
     if (!p || p.sharesLogin || !isolationPref[kind]) return null;
     return `/home/javier/.local/share/ariadna/ai-profiles/${kind}/${provider}`;
+  }
+
+  function reviewProblem(review: ReviewSettings): { code: 'AI_ENDPOINT_INVALID'; message: string } | null {
+    const ids = new Set<string>();
+    for (const endpoint of review.endpoints) {
+      if (!endpoint.id.trim() || endpoint.id.length > 64) return { code: 'AI_ENDPOINT_INVALID', message: 'El identificador del endpoint no es válido.' };
+      if (ids.has(endpoint.id)) return { code: 'AI_ENDPOINT_INVALID', message: `El identificador «${endpoint.id}» está repetido.` };
+      ids.add(endpoint.id);
+      if (!endpoint.label.trim() || endpoint.label.length > 80) return { code: 'AI_ENDPOINT_INVALID', message: 'La etiqueta del endpoint no es válida.' };
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/.test(endpoint.model)) return { code: 'AI_ENDPOINT_INVALID', message: 'El modelo contiene caracteres no permitidos.' };
+      let url: URL;
+      try { url = new URL(endpoint.baseUrl.trim()); } catch { return { code: 'AI_ENDPOINT_INVALID', message: 'La dirección base no es una URL válida.' }; }
+      if (url.username || url.password || url.search || url.hash) return { code: 'AI_ENDPOINT_INVALID', message: 'La dirección base no puede incluir credenciales, consulta ni fragmento.' };
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return { code: 'AI_ENDPOINT_INVALID', message: 'Un endpoint remoto debe usar HTTPS; HTTP solo se permite en loopback.' };
+      if (!Number.isInteger(endpoint.maxOutputTokens) || endpoint.maxOutputTokens < 1 || endpoint.maxOutputTokens > 65_536) return { code: 'AI_ENDPOINT_INVALID', message: 'El máximo de tokens de salida está fuera de rango.' };
+    }
+    if (review.backend !== 'cli') {
+      const active = review.activeEndpoint ? review.endpoints.find((endpoint) => endpoint.id === review.activeEndpoint) : null;
+      if (!active) return { code: 'AI_ENDPOINT_INVALID', message: 'Falta elegir el endpoint HTTP activo.' };
+      if (active.backend !== review.backend) return { code: 'AI_ENDPOINT_INVALID', message: 'El backend activo no coincide con el endpoint.' };
+    }
+    if (!Number.isInteger(review.maxInputTokensPerCall) || review.maxInputTokensPerCall < 1_000 || review.maxInputTokensPerCall > 200_000) return { code: 'AI_ENDPOINT_INVALID', message: 'El límite de tokens por llamada está fuera de rango.' };
+    if (!Number.isInteger(review.maxTotalInputTokens) || review.maxTotalInputTokens < review.maxInputTokensPerCall || review.maxTotalInputTokens > 2_000_000) return { code: 'AI_ENDPOINT_INVALID', message: 'El límite total de tokens está fuera de rango.' };
+    if (!Number.isInteger(review.maxFiles) || review.maxFiles < 1 || review.maxFiles > 500) return { code: 'AI_ENDPOINT_INVALID', message: 'El número máximo de ficheros está fuera de rango.' };
+    if (!Number.isInteger(review.concurrency) || review.concurrency < 1 || review.concurrency > 8) return { code: 'AI_ENDPOINT_INVALID', message: 'La concurrencia debe estar entre 1 y 8.' };
+    return null;
+  }
+
+  function keyId(profile: AiState['profile']['kind'], endpointId: string): string {
+    return `${profile}:${endpointId}`;
   }
 
   function badSetting(field: string, why: string): ApiError {
@@ -1885,6 +1942,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (patch.choice !== undefined) ai.choice = patch.choice as AiState['choice'];
       if (patch.profile !== undefined) {
         ai.profile = { name: patch.profile === 'empresa' ? 'Empresa' : 'Personal', kind: patch.profile, isolated: isolationPref[patch.profile] };
+        ai.review = clone(reviewPref[patch.profile]);
         // Perfil Empresa: Claude desactivado por defecto (spec §5.1.1).
         ai.providers = ai.providers.map((p) => (p.id === 'claude' ? { ...p, enabled: patch.profile !== 'empresa' } : p));
       }
@@ -1900,6 +1958,13 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         }
         ai.maxContextBytes = bytes;
       }
+      if (patch.review !== undefined) {
+        const next = clone(patch.review);
+        const problem = reviewProblem(next);
+        if (problem) throw err(problem.code, problem.message);
+        reviewPref[ai.profile.kind] = clone(next);
+        ai.review = next;
+      }
       if (patch.model) {
         const { id, model } = patch.model;
         const name = model?.trim() || null;
@@ -1909,6 +1974,41 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         ai.providers = ai.providers.map((p) => (p.id === id ? { ...p, model: name } : p));
       }
       return withRule(patch.tabId);
+    },
+    async aiSetApiKey(request: AiSetApiKeyRequest) {
+      await delay(Math.min(latency, 60));
+      if (scenario === 'ai-no-keyring') throw err('AI_KEYRING_UNAVAILABLE', 'El llavero del sistema no está disponible.');
+      const endpoint = reviewPref[request.profile].endpoints.find((candidate) => candidate.id === request.endpointId);
+      if (!endpoint) throw err('AI_ENDPOINT_INVALID', 'El endpoint no existe en los ajustes de revisión.');
+      if (!request.key.trim()) throw err('INVALID_REFERENCE', 'La clave de API no puede estar vacía.');
+      aiKeys.add(keyId(request.profile, request.endpointId));
+      aiKeyWrites.push({ profile: request.profile, endpointId: request.endpointId, sessionOnly: false });
+      return true;
+    },
+    async aiSetSessionApiKey(request: AiSetApiKeyRequest) {
+      await delay(Math.min(latency, 60));
+      const endpoint = reviewPref[request.profile].endpoints.find((candidate) => candidate.id === request.endpointId);
+      if (!endpoint) throw err('AI_ENDPOINT_INVALID', 'El endpoint no existe en los ajustes de revisión.');
+      if (!request.key.trim()) throw err('INVALID_REFERENCE', 'La clave de API no puede estar vacía.');
+      aiSessionKeys.add(keyId(request.profile, request.endpointId));
+      aiKeyWrites.push({ profile: request.profile, endpointId: request.endpointId, sessionOnly: true });
+      return true;
+    },
+    async aiTestEndpoint(request: AiEndpointRequest): Promise<AiEndpointTest> {
+      await delay(Math.min(latency, 80));
+      const endpoint = reviewPref[request.profile].endpoints.find((candidate) => candidate.id === request.endpointId);
+      if (!endpoint) throw err('AI_ENDPOINT_INVALID', 'El endpoint no existe en los ajustes de revisión.');
+      const hasKey = aiKeys.has(keyId(request.profile, request.endpointId)) || aiSessionKeys.has(keyId(request.profile, request.endpointId));
+      if (endpoint.requiresApiKey && !hasKey) throw err('AI_API_KEY_MISSING', 'Falta la clave de API de este endpoint.');
+      if (scenario === 'ai-review-test-fail') throw err('AI_HTTP', 'El endpoint no respondió a la prueba de conexión.');
+      return { models: endpoint.model.trim() ? [endpoint.model, `${endpoint.model}-mini`] : ['modelo-principal', 'modelo-rápido'] };
+    },
+    async aiDeleteApiKey(request: AiEndpointRequest) {
+      await delay(Math.min(latency, 60));
+      const id = keyId(request.profile, request.endpointId);
+      aiKeys.delete(id);
+      aiSessionKeys.delete(id);
+      return true;
     },
     // Ajustes
     async getSettings() {
@@ -2326,6 +2426,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     __logScopes: () => [...logScopes],
     /** Solo pruebas: inicios de sesión pedidos, en orden. */
     __aiLogins: () => [...aiLogins],
+    /** Solo pruebas: escrituras de claves pedidas, sin el secreto. */
+    __aiKeyWrites: () => [...aiKeyWrites],
     // Etiquetas: viven en los `refs` de los commits simulados (se ven también en el historial).
     ...createMockTags({
       repoOf: (tabId) => repoOf(tabId),

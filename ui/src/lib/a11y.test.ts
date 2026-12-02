@@ -124,6 +124,16 @@ describe('axe: Ajustes', () => {
     await waitFor(() => expect(screen.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true'));
     await expectNoSeriousViolations();
   });
+
+  it('revisión HTTP expandida con clave', async () => {
+    settingsUi.section = 'ai';
+    render(SettingsDialog, { props: { api: mockApi(), tabId: 'tab-ariadna', onclose: vi.fn() } });
+    const user = userEvent.setup();
+    const review = await screen.findByRole('group', { name: 'Revisión de PR' });
+    await user.click(within(review).getByTestId('settings-ai-review-preset-nan'));
+    await within(review).findByTestId('settings-ai-review-key');
+    await expectNoSeriousViolations();
+  });
 });
 
 describe('axe: Ajustes en inglés', () => {

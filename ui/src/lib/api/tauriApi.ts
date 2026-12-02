@@ -121,6 +121,10 @@ export function createTauriApi(): Api {
 
     aiState: (tabId) => call('ai_state', { tabId }),
     aiUpdateSettings: (patch) => call('ai_update_settings', { patch }),
+    aiSetApiKey: ({ profile, endpointId, key }) => call('ai_set_api_key', { profile, endpointId, key }),
+    aiSetSessionApiKey: ({ profile, endpointId, key }) => call('ai_set_session_api_key', { profile, endpointId, key }),
+    aiTestEndpoint: ({ profile, endpointId }) => call('ai_test_endpoint', { profile, endpointId }),
+    aiDeleteApiKey: ({ profile, endpointId }) => call('ai_delete_api_key', { profile, endpointId }),
     aiPreviewContext: (tabId) => call('ai_preview_context', { tabId }),
     aiGenerateCommitMessage: (tabId, options) => call('ai_generate_commit_message', { tabId, options }),
     aiCancel: (tabId) => call('ai_cancel', { tabId }),
