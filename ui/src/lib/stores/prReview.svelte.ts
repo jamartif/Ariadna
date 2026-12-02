@@ -20,6 +20,8 @@ export class PrReviewController {
   report = $state.raw<AiReviewReport | null>(null);
   loading = $state(false);
   loaded = $state(false);
+  /** PR cuyo último informe ya se intentó cargar (incluido «no hay informe»). */
+  loadedPrId = $state<number | null>(null);
   error = $state.raw<ApiError | null>(null);
 
   // ---- Progreso (mientras corre) ----
@@ -70,6 +72,10 @@ export class PrReviewController {
   /** El panel informa del commit de origen de la PR abierta (cambia al recargar el detalle). */
   track(sourceCommit: string | null): void {
     this.sourceCommit = sourceCommit;
+  }
+
+  loadedFor(prId: number): boolean {
+    return this.loadedPrId === prId;
   }
 
   private onEvent(ev: AiReviewEvent): void {
@@ -131,6 +137,7 @@ export class PrReviewController {
       if (mine !== this.run || this.disposed) return;
       this.report = report;
       this.loaded = true;
+      this.loadedPrId = prId;
     } catch (e) {
       if (mine !== this.run || this.disposed) return;
       this.error = toApiError(e);
@@ -155,13 +162,14 @@ export class PrReviewController {
 
   /** Trae el último informe guardado de la PR (para reabrirlo sin volver a pagar). */
   async load(prId: number): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || this.loading || this.loadedPrId === prId) return;
     this.loading = true;
     try {
       const r = await this.api.aiReviewGet(this.tab.id, prId);
       if (this.disposed) return;
-      this.report = r;
+      this.report = r?.prId === prId ? r : null;
       this.loaded = true;
+      this.loadedPrId = prId;
     } catch (e) {
       if (!this.disposed) this.error = toApiError(e);
     } finally {
@@ -177,6 +185,8 @@ export class PrReviewController {
     this.run++;
     this.running = false;
     this.report = null;
+    this.loaded = false;
+    this.loadedPrId = null;
     this.partialComments = [];
   }
 

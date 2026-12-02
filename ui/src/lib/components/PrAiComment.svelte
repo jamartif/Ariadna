@@ -2,6 +2,7 @@
   import type { AiReviewComment, AiReviewSeverity } from '$lib/api/prReviewTypes';
   import { t, type MessageKey } from '$lib/i18n';
   import type { IconName } from '$lib/components/icons';
+  import { toasts } from '$lib/stores/toasts.svelte';
   import type { Tone } from '$lib/util/pr';
   import Icon from './Icon.svelte';
   import MarkdownView from './MarkdownView.svelte';
@@ -12,7 +13,11 @@
    * «comentario general del fichero» si no hay ancla), cuerpo en Markdown renderizado desde
    * el AST (nunca `{@html}`) y sugerencia como bloque de código.
    */
-  let { comment, ongoto }: { comment: AiReviewComment; ongoto?: (path: string, line: number | null) => void } = $props();
+  let {
+    comment,
+    ongoto,
+    draft = false
+  }: { comment: AiReviewComment; ongoto?: (path: string, line: number | null) => void; draft?: boolean } = $props();
 
   const SEV_TONE: Record<AiReviewSeverity, Tone> = { critical: 'danger', major: 'warning', minor: 'info', nit: 'muted' };
   const SEV_ICON: Record<AiReviewSeverity, IconName> = { critical: 'circle-alert', major: 'triangle-alert', minor: 'info', nit: 'minus' };
@@ -32,10 +37,27 @@
     maintainability: 'pr.aiReview.cat.maintainability',
     docs: 'pr.aiReview.cat.docs'
   };
+
+  async function copyPatch(): Promise<void> {
+    if (!comment.suggestion) return;
+    try {
+      await navigator.clipboard.writeText(comment.suggestion.replacement);
+      toasts.success(t('pr.aiReview.comment.copied'));
+    } catch (e) {
+      toasts.error(t('pr.aiReview.comment.copyFailed'), e);
+    }
+  }
 </script>
 
-<article class="finding" data-testid="pr-ai-comment" data-severity={comment.severity}>
+<article
+  class="finding"
+  class:draft
+  data-testid={draft ? 'pr-ai-inline-draft' : 'pr-ai-comment'}
+  data-severity={comment.severity}
+  data-draft={draft}
+>
   <p class="fhead">
+    {#if draft}<PrBadge tone="muted" icon="sparkles" label={t('pr.aiReview.comment.draft')} />{/if}
     <PrBadge tone={SEV_TONE[comment.severity]} icon={SEV_ICON[comment.severity]} label={t(SEV_LABEL[comment.severity])} />
     <PrBadge tone="muted" label={t(CAT_LABEL[comment.category])} />
     <span class="title">{comment.title}</span>
@@ -57,7 +79,12 @@
   <MarkdownView source={comment.body} />
   {#if comment.suggestion}
     <div class="suggestion">
-      <p class="sh">{t('pr.aiReview.comment.suggestion')}</p>
+      <div class="shline">
+        <p class="sh">{t('pr.aiReview.comment.suggestion')}</p>
+        <button type="button" class="btn btn-sm" data-testid="pr-ai-copy-patch" onclick={() => void copyPatch()}>
+          <Icon name="copy" size={12} />{t('pr.aiReview.comment.copyPatch')}
+        </button>
+      </div>
       <pre><code>{comment.suggestion.replacement}</code></pre>
     </div>
   {/if}
@@ -80,6 +107,11 @@
   }
   .finding[data-severity='minor'] {
     border-left-color: var(--info);
+  }
+  .finding.draft {
+    border-style: dashed;
+    border-left-style: solid;
+    background: var(--bg-subtle);
   }
   .fhead {
     display: flex;
@@ -108,6 +140,12 @@
   .suggestion {
     display: grid;
     gap: var(--space-1);
+  }
+  .shline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
   }
   .sh {
     margin: 0;
