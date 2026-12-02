@@ -392,14 +392,18 @@ línea citada no estaba en el diff (comentario general del fichero); nunca se an
 Comportamiento:
 
 - Flujo de `ai_review_pull_request`: `get_pull_request` → `diff` → (Azure DevOps) detalle
-  de los work items enlazados y políticas del detalle → pipeline de `ariadna-review`
+  de los work items enlazados, políticas, builds de `refs/pull/{id}/merge` (con la primera
+  tarea fallida de su timeline) y estados de la PR → pipeline de `ariadna-review`
   (excluye sensibles/ignorados, trocea, valida, ancla y sintetiza) con el CLI configurado
   (perfil, modelo y consentimiento de `AiService`) → informe, guardado en `pr-reviews/`
   por (remoto, PR). Requiere un proveedor con `capabilities.ai_review` (solo Azure DevOps
   hoy): si no, `POLICY`.
 - **Degradación honesta**: si el detalle de work items falla por permisos (401/403,
-  `AUTH`), la revisión sigue con los enlaces básicos del detalle. Si la PR supera el tope
-  global de tokens de entrada, error `AI_REVIEW_TOO_LARGE` (no se envía nada).
+  `AUTH`), la revisión sigue con los enlaces básicos del detalle. Sin `Build (Read)`, el
+  veredicto queda `unknown` (cuando nada anterior lo decide) y `checks.local` incluye
+  `builds-unknown` con el motivo. Los estados externos viajan como `PolicyCheck` con
+  `kind: "Status"` dentro de `checks.azure` (la API no indica si bloquean). Si la PR supera
+  el tope global de tokens de entrada, error `AI_REVIEW_TOO_LARGE` (no se envía nada).
 - La revisión corre en su **propia ranura de cancelación** (plan §3.9): no pisa ni es
   pisada por el «Generar mensaje de commit» de la misma pestaña (`ai_cancel` solo toca la
   ranura de generaciones). Cerrar la pestaña o salir de la app cancela todas las ranuras,

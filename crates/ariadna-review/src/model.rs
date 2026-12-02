@@ -6,12 +6,11 @@
 //! documentan el contrato.
 //!
 //! Lo que ya existe en `ariadna-hosting` se reutiliza tal cual: [`PolicyCheck`]
-//! (con `kind`/`build_id`), [`CheckStatus`], [`DiffSide`] y [`ThreadAnchor`]. Lo
-//! que falta para el veredicto (builds de la PR) se define aquí de forma mínima
-//! ([`BuildInfo`], anotado) hasta que la fase F2 lo alimente con
-//! `azure.rs::builds_for_pr`.
+//! (con `kind`/`build_id`), [`BuildInfo`] (builds de la PR), [`DiffSide`] y
+//! [`ThreadAnchor`]. Azure DevOps rellena los builds con `azure.rs::builds_for_pr`.
 
-use ariadna_hosting::{CheckStatus, DiffSide, PolicyCheck, ThreadAnchor};
+pub use ariadna_hosting::BuildInfo;
+use ariadna_hosting::{DiffSide, PolicyCheck, ThreadAnchor};
 use serde::{Deserialize, Serialize};
 
 // --- enums del informe (§3.6) ---------------------------------------------------------------
@@ -207,22 +206,6 @@ pub struct ReviewComment {
 
 // --- veredicto de checks (§3.8) -------------------------------------------------------------
 
-/// Build de la PR vinculado a una política o al veredicto. Tipo mínimo **local**:
-/// `ariadna-hosting` aún no lo tiene; la fase F2 lo rellenará con
-/// `azure.rs::builds_for_pr` y entonces, si procede, se moverá allí.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuildInfo {
-    pub id: u64,
-    /// Nombre de la definición («CI», «Sonar»…).
-    pub definition_name: String,
-    /// Estado/resultado ya mapeado a [`CheckStatus`].
-    pub status: CheckStatus,
-    pub url: Option<String>,
-    /// Primera tarea fallida del timeline, si se pidió (F4).
-    pub failed_task: Option<String>,
-}
-
 /// Validación propia de Ariadna: determinista, sin LLM (§3.8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,6 +315,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ariadna_hosting::CheckStatus;
 
     fn informe() -> ReviewReport {
         ReviewReport {

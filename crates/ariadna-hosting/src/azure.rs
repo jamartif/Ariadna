@@ -125,9 +125,10 @@ struct AzPr {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 struct AzList<T> {
-    #[serde(default = "Vec::new")]
     value: Vec<T>,
+    continuation_token: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -219,6 +220,64 @@ struct AzPolicyType {
     /// Identificador del tipo de política (GUID en Azure DevOps Services).
     id: Option<String>,
     display_name: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzBuild {
+    id: u64,
+    status: Option<String>,
+    result: Option<String>,
+    definition: Option<AzBuildDefinition>,
+    #[serde(rename = "_links")]
+    links: Option<AzLinks>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzBuildDefinition {
+    id: Option<u64>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AzLinks {
+    web: Option<AzLink>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AzLink {
+    href: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzTimeline {
+    records: Vec<AzTimelineRecord>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzTimelineRecord {
+    name: Option<String>,
+    result: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzPrStatus {
+    state: Option<String>,
+    context: Option<AzStatusContext>,
+    target_url: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AzStatusContext {
+    name: Option<String>,
+    genre: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -626,6 +685,70 @@ fn work_item_of(w: AzWorkItemDetail) -> Option<WorkItemRef> {
     })
 }
 
+/// `status`/`result` de un build de Azure DevOps → estado común. `partiallySucceeded` cuenta
+/// como fallo: alguna tarea de validación no pasó. Un build cancelado queda como `Broken`.
+fn build_status(status: Option<&str>, result: Option<&str>) -> CheckStatus {
+    match (status, result) {
+        (Some("completed"), Some("succeeded")) => CheckStatus::Passing,
+        (Some("completed"), Some("partiallySucceeded" | "failed")) => CheckStatus::Failing,
+        (Some("completed"), Some("canceled")) => CheckStatus::Broken,
+        (Some("completed"), None) => CheckStatus::Broken,
+        (Some("inProgress" | "notStarted" | "postponed"), _) => CheckStatus::Pending,
+        _ => CheckStatus::Pending,
+    }
+}
+
+/// Estado externo de la PR → [`PolicyCheck`]. La API de statuses no dice si bloquea, así que
+/// `blocking` queda en `None`; el nombre incluye el contexto (`Sonar / quality-gate`).
+fn status_of(s: AzPrStatus) -> PolicyCheck {
+    let context = s.context.unwrap_or_default();
+    let name = match (context.genre, context.name) {
+        (Some(g), Some(n)) if !g.trim().is_empty() && !n.trim().is_empty() => format!("{g} / {n}"),
+        (_, Some(n)) if !n.trim().is_empty() => n,
+        (Some(g), _) if !g.trim().is_empty() => g,
+        _ => "Estado".to_owned(),
+    };
+    let status = match s.state.as_deref() {
+        Some("succeeded") => CheckStatus::Passing,
+        Some("failed" | "error") => CheckStatus::Failing,
+        Some("pending") => CheckStatus::Pending,
+        Some("notApplicable") => CheckStatus::NotApplicable,
+        _ => CheckStatus::Broken,
+    };
+    PolicyCheck {
+        name,
+        status,
+        blocking: None,
+        url: s.target_url,
+        kind: Some("Status".into()),
+        build_id: None,
+    }
+}
+
+/// Motivo legible de que los builds no se hayan podido leer. Solo se usa para degradar 401/403
+/// (scope ausente), 404 y respuestas mal formadas; un fallo de red sigue abortando.
+fn builds_unknown_reason(e: &HostingError) -> String {
+    match e {
+        HostingError::Auth {
+            missing_permission: Some(p),
+            ..
+        } => format!("No se pudieron leer los builds: el PAT no tiene el permiso {p}."),
+        HostingError::Auth { .. } => {
+            "No se pudieron leer los builds: el PAT no tiene el permiso Build (Read).".into()
+        }
+        HostingError::NotFound { .. } => {
+            "No se pudieron leer los builds: la API de Builds no está disponible.".into()
+        }
+        HostingError::Policy { .. } => {
+            "No se pudieron leer los builds: Azure DevOps denegó la consulta.".into()
+        }
+        HostingError::BadResponse { .. } => {
+            "No se pudieron leer los builds: la respuesta no tiene el formato esperado.".into()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn permission_from(message: &str) -> Option<String> {
     // «TF401027: You need the GenericContribute permission to perform this operation.»
     let start = message.find("You need the ")? + "You need the ".len();
@@ -1006,12 +1129,24 @@ impl AzureDevOps {
     }
 
     async fn commits(&self, op: &Op, id: u64) -> HostingResult<Vec<PrCommit>> {
-        let l: AzList<AzCommit> = self
-            .get(op, self.pr_url(id, &["commits"], &[("$top", "100")])?)
-            .await?;
-        Ok(l.value
-            .into_iter()
-            .filter_map(|c| {
+        let mut out = Vec::new();
+        let mut continuation: Option<String> = None;
+        for _ in 0..self.http.config().max_pages {
+            let mut query = vec![("$top", "100")];
+            if let Some(token) = continuation.as_deref() {
+                query.push(("continuationToken", token));
+            }
+            let reply = self
+                .call(
+                    op,
+                    Method::GET,
+                    self.pr_url(id, &["commits"], &query)?,
+                    None,
+                )
+                .await?;
+            let page: AzList<AzCommit> = reply.json()?;
+            let body_token = page.continuation_token.clone();
+            out.extend(page.value.into_iter().filter_map(|c| {
                 let a = c.author.unwrap_or_default();
                 Some(PrCommit {
                     sha: c.commit_id?,
@@ -1019,8 +1154,107 @@ impl AzureDevOps {
                     author: a.name.unwrap_or_default(),
                     date: a.date,
                 })
-            })
-            .collect())
+            }));
+            let next = body_token
+                .or_else(|| reply.header("x-ms-continuationtoken").map(str::to_owned))
+                .filter(|t| !t.trim().is_empty());
+            if next.is_none() || next == continuation {
+                break;
+            }
+            continuation = next;
+        }
+        Ok(out)
+    }
+
+    /// Builds de validación de la PR (`refs/pull/{id}/merge`), quedándose con el último de
+    /// cada definición tal como llegan (la consulta pide `queueTimeDescending`). Si un build
+    /// falló, pide su timeline para rellenar `failed_task`. **NO VERIFICADO** con servidor
+    /// real; endpoints tomados de la documentación REST 7.1.
+    pub async fn builds_for_pr(&self, id: u64) -> HostingResult<Vec<BuildInfo>> {
+        let op = self.op().await?;
+        self.builds_for_pr_op(&op, id).await
+    }
+
+    async fn builds_for_pr_op(&self, op: &Op, id: u64) -> HostingResult<Vec<BuildInfo>> {
+        let branch = format!("refs/pull/{id}/merge");
+        let url = build_url(
+            &self.base,
+            &[&self.project, "_apis", "build", "builds"],
+            &[
+                ("branchName", &branch),
+                ("reasonFilter", "pullRequest"),
+                ("queryOrder", "queueTimeDescending"),
+                ("$top", "20"),
+                ("api-version", API),
+            ],
+        )?;
+        let page: AzList<AzBuild> = self.get(op, url).await?;
+        let mut vistos = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for build in page.value {
+            let definition_id = build.definition.as_ref().and_then(|d| d.id);
+            if definition_id.is_some_and(|d| !vistos.insert(d)) {
+                continue;
+            }
+            let status = build_status(build.status.as_deref(), build.result.as_deref());
+            let failed_task = if status == CheckStatus::Failing {
+                self.build_timeline_op(op, build.id).await.ok().flatten()
+            } else {
+                None
+            };
+            let definition_name = build
+                .definition
+                .and_then(|d| d.name)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| "Build".into());
+            out.push(BuildInfo {
+                id: build.id,
+                definition_name,
+                status,
+                url: build
+                    .links
+                    .and_then(|l| l.web)
+                    .and_then(|w| w.href)
+                    .filter(|u| u.starts_with("https://")),
+                failed_task,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Nombre de la primera tarea fallida del timeline de un build. `None` si no hay ninguna o
+    /// si el timeline no está disponible; la revisión no se aborta por ello.
+    pub async fn build_timeline(&self, build_id: u64) -> HostingResult<Option<String>> {
+        let op = self.op().await?;
+        self.build_timeline_op(&op, build_id).await
+    }
+
+    async fn build_timeline_op(&self, op: &Op, build_id: u64) -> HostingResult<Option<String>> {
+        let id = build_id.to_string();
+        let url = build_url(
+            &self.base,
+            &[&self.project, "_apis", "build", "builds", &id, "timeline"],
+            &[("api-version", API)],
+        )?;
+        let timeline: AzTimeline = self.get(op, url).await?;
+        Ok(timeline
+            .records
+            .into_iter()
+            .find(|r| r.result.as_deref() == Some("failed"))
+            .and_then(|r| r.name)
+            .filter(|n| !n.trim().is_empty()))
+    }
+
+    /// Estados publicados en la PR (`pullrequests/{id}/statuses`). Se degradan como las
+    /// políticas: sin permiso o sin recurso se devuelven vacíos, sin abortar la revisión.
+    pub async fn pr_statuses(&self, id: u64) -> HostingResult<Vec<PolicyCheck>> {
+        let op = self.op().await?;
+        soft(self.pr_statuses_op(&op, id).await)
+    }
+
+    async fn pr_statuses_op(&self, op: &Op, id: u64) -> HostingResult<Vec<PolicyCheck>> {
+        let page: AzList<AzPrStatus> = self.get(op, self.pr_url(id, &["statuses"], &[])?).await?;
+        Ok(page.value.into_iter().map(status_of).collect())
     }
 
     async fn files(&self, op: &Op, id: u64) -> HostingResult<Vec<PrFileChange>> {
@@ -1277,6 +1511,32 @@ impl PullRequestProvider for AzureDevOps {
         let op = self.op().await?;
         let pr = self.pr(&op, id).await?;
         self.build_detail(&op, pr).await
+    }
+
+    async fn review_context(&self, id: u64) -> HostingResult<ReviewContext> {
+        let op = self.op().await?;
+        let (builds, builds_unknown_reason) = match self.builds_for_pr_op(&op, id).await {
+            Ok(builds) => (builds, None),
+            Err(e)
+                if matches!(
+                    e,
+                    HostingError::Auth { .. }
+                        | HostingError::NotFound { .. }
+                        | HostingError::Policy { .. }
+                        | HostingError::BadResponse { .. }
+                ) =>
+            {
+                (Vec::new(), Some(builds_unknown_reason(&e)))
+            }
+            Err(e) => return Err(e),
+        };
+        // Los estados externos son accesorios: sin permiso se revisa sin ellos.
+        let statuses = soft(self.pr_statuses_op(&op, id).await)?;
+        Ok(ReviewContext {
+            builds,
+            statuses,
+            builds_unknown_reason,
+        })
     }
 
     async fn create(&self, new: &NewPullRequest) -> HostingResult<PullRequestDetail> {

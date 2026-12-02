@@ -23,8 +23,8 @@ use crate::anchor;
 use crate::checks::{self, ChecksInput};
 use crate::chunk::chunk;
 use crate::model::{
-    CheckVerdict, FileWalkthrough, ReviewComment, ReviewReport, ReviewStats, Severity, Synthesis,
-    WalkthroughStatus,
+    BuildInfo, CheckVerdict, FileWalkthrough, ReviewComment, ReviewReport, ReviewStats, Severity,
+    Synthesis, WalkthroughStatus,
 };
 use crate::numbered::{number_file, NumberedFile};
 use crate::parse::{parse_file_review, parse_synthesis};
@@ -129,6 +129,12 @@ pub struct ReviewContext {
     pub work_items: Vec<WorkItemRef>,
     pub files: Vec<FilePatch>,
     pub policies: Vec<PolicyCheck>,
+    /// Builds de validación del proveedor (Azure DevOps), ya con la tarea fallida si la hay.
+    pub builds: Vec<BuildInfo>,
+    /// Estados externos de la PR (`pullrequests/{id}/statuses`), sin bloqueo.
+    pub statuses: Vec<PolicyCheck>,
+    /// Motivo si los builds no se pudieron leer (scope ausente); no aborta la revisión.
+    pub builds_unknown_reason: Option<String>,
     pub merge_conflicts: bool,
     /// Idioma de la UI: en él escribe el modelo sus comentarios (decisión 5 §8.4).
     pub locale: String,
@@ -288,7 +294,7 @@ pub async fn run(
 
     // --- 3. Checks deterministas (§3.4 paso 2, §3.8) -----------------------------
     progress.phase(Phase::Checks);
-    let local = checks::local_checks(&ChecksInput {
+    let mut local = checks::local_checks(&ChecksInput {
         description: &ctx.description,
         merge_conflicts: ctx.merge_conflicts,
         work_items: ctx.work_items.len(),
@@ -528,7 +534,24 @@ pub async fn run(
         .iter()
         .filter(|c| matches!(c.severity, Severity::Critical | Severity::Major))
         .count() as u32;
-    let veredicto = checks::verdict(ctx.merge_conflicts, &local, &ctx.policies, ai_critical);
+    if let Some(reason) = &ctx.builds_unknown_reason {
+        local.push(crate::model::LocalCheck {
+            id: "builds-unknown".into(),
+            severity: Severity::Minor,
+            title: "No se pudieron comprobar los builds de la PR".into(),
+            detail: Some(reason.clone()),
+        });
+    }
+    let veredicto = checks::verdict(
+        ctx.merge_conflicts,
+        &local,
+        &ctx.policies,
+        &ctx.builds,
+        ctx.builds_unknown_reason.as_deref(),
+        ai_critical,
+    );
+    let mut azure = ctx.policies.clone();
+    azure.extend(ctx.statuses.iter().cloned());
     let files: Vec<FileWalkthrough> = ctx
         .files
         .iter()
@@ -547,8 +570,8 @@ pub async fn run(
         partial: parcial,
         checks: CheckVerdict {
             status: veredicto,
-            azure: ctx.policies.clone(),
-            builds: Vec::new(),
+            azure,
+            builds: ctx.builds.clone(),
             local,
             ai_blocking,
         },
@@ -802,7 +825,7 @@ mod tests {
 
     use crate::model::CheckVerdictStatus;
     use ariadna_ai::ProviderId;
-    use ariadna_hosting::{FileStatus, PrFileChange};
+    use ariadna_hosting::{CheckStatus, FileStatus, PrFileChange};
 
     // --- utilidades ------------------------------------------------------------
 
@@ -852,6 +875,9 @@ mod tests {
             }],
             files,
             policies: vec![],
+            builds: vec![],
+            statuses: vec![],
+            builds_unknown_reason: None,
             merge_conflicts: false,
             locale: "es".into(),
             custom_instructions: Some("Cuida los unwraps.".into()),
@@ -1042,6 +1068,49 @@ mod tests {
             "los comentarios parciales se reportan"
         );
         assert!(!registro.tokens.lock().expect("tokens").is_empty());
+    }
+
+    #[tokio::test]
+    async fn el_informe_conserva_build_fallido_y_motivo_sin_scope() {
+        let cancel = CancellationToken::new();
+        let registro = Registro::default();
+        let backend = FakeBackend::nuevo(&cancel);
+        let mut ctx = contexto(vec![grande(0, 20)], ReviewOptions::default());
+        ctx.builds = vec![BuildInfo {
+            id: 52,
+            definition_name: "CI".into(),
+            status: CheckStatus::Failing,
+            url: Some("https://dev.azure.com/org/proj/_build/results?buildId=52".into()),
+            failed_task: Some("Test unitarios".into()),
+        }];
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe con build fallido");
+        assert_eq!(informe.checks.status, CheckVerdictStatus::Fail);
+        assert_eq!(informe.checks.builds[0].definition_name, "CI");
+        assert_eq!(
+            informe.checks.builds[0].failed_task.as_deref(),
+            Some("Test unitarios")
+        );
+
+        let cancel = CancellationToken::new();
+        let backend = FakeBackend::nuevo(&cancel);
+        let mut ctx = contexto(vec![grande(0, 20)], ReviewOptions::default());
+        ctx.builds_unknown_reason = Some("El PAT no tiene Build (Read).".into());
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe degradado");
+        assert_eq!(informe.checks.status, CheckVerdictStatus::Unknown);
+        let aviso = informe
+            .checks
+            .local
+            .iter()
+            .find(|c| c.id == "builds-unknown")
+            .expect("aviso de builds desconocidos");
+        assert!(aviso
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Build (Read)")));
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use crate::github::GitHub;
 use crate::http::HttpConfig;
 use crate::model::{
     Capabilities, CompleteOptions, FilePatch, ListQuery, NewPullRequest, NewThread, PrUser,
-    PullRequestDetail, PullRequestPage, PullRequestSummary, ReviewThread, Vote,
+    PullRequestDetail, PullRequestPage, PullRequestSummary, ReviewContext, ReviewThread, Vote,
 };
 use crate::remote::{Provider, RemoteInfo};
 
@@ -36,6 +36,12 @@ pub trait PullRequestProvider: Send + Sync {
 
     /// PR-03: revisores, políticas/comprobaciones, work items, commits y archivos.
     async fn detail(&self, id: u64) -> HostingResult<PullRequestDetail>;
+
+    /// Builds de validación y estados externos de la PR para la revisión con IA. Por defecto
+    /// vacío: GitHub aún no los aporta (solo Azure DevOps tiene `Capabilities::ai_review`).
+    async fn review_context(&self, _id: u64) -> HostingResult<ReviewContext> {
+        Ok(ReviewContext::default())
+    }
 
     /// PR-04.
     async fn create(&self, new: &NewPullRequest) -> HostingResult<PullRequestDetail>;
