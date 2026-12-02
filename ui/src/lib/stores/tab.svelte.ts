@@ -448,17 +448,17 @@ export class TabState {
 
   async refresh(): Promise<void> {
     try {
-      // Si el interruptor de ignorados quedó sin aplicar, el refresco normal los vuelve a pedir.
-      // Sin esa marca la llamada se hace igual que siempre (un segundo argumento `undefined`
-      // rompería los espías que comprueban `refresh(tabId)`).
-      const s =
-        this.ignoredDirty && this.showIgnored
-          ? await this.api.refresh(this.id, true)
-          : await this.api.refresh(this.id);
-      if (s) {
-        this.applySnapshot(s);
-        if (this.ignoredDirty) this.ignoredDirty = false;
-      }
+      // Si el interruptor de ignorados quedó sin aplicar, el refresco normal reenvía el valor
+      // ACTUAL de `showIgnored` (que puede ser `false`: quizá lo que falló fue APAGARLO, y pedir
+      // solo `true` dejaría los ignorados pintados para siempre). Sin esa marca la llamada se
+      // hace igual que siempre (un segundo argumento `undefined` rompería los espías que
+      // comprueban `refresh(tabId)`).
+      const s = this.ignoredDirty
+        ? await this.api.refresh(this.id, this.showIgnored)
+        : await this.api.refresh(this.id);
+      // Solo se limpia la marca si el snapshot se aplicó de verdad: un `null` (omisión) o un
+      // descarte por revisión la dejan puesta para que el próximo refresco vuelva a intentarlo.
+      if (s && this.applySnapshot(s)) this.ignoredDirty = false;
     } catch (e) {
       this.sessionError = toApiError(e);
     }

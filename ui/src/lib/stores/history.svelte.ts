@@ -76,6 +76,8 @@ export class HistoryController {
   /** Recarga desde cero (la selección se conserva si el commit sigue existiendo). */
   async reload(): Promise<void> {
     const run = this.runReload();
+    // `runReload` no tiene guard de entrada: siempre arranca una carga, así que aquí sí es
+    // correcto asignar `inflight` incondicionalmente (a diferencia de `loadMore`).
     this.inflight = run;
     try {
       await run;
@@ -116,7 +118,6 @@ export class HistoryController {
   /** Carga la página siguiente. */
   async loadMore(): Promise<void> {
     const run = this.runLoadMore();
-    this.inflight = run;
     try {
       await run;
     } finally {
@@ -124,8 +125,16 @@ export class HistoryController {
     }
   }
 
-  private async runLoadMore(): Promise<void> {
-    if (this.loading || this.loadingMore || !this.hasMore) return;
+  private runLoadMore(): Promise<void> {
+    // Guard antes de registrar `inflight`: una llamada que no pagina no debe pisar la promesa en
+    // vuelo, que `waitIdle` sigue esperando (la de la carga de verdad).
+    if (this.loading || this.loadingMore || !this.hasMore) return Promise.resolve();
+    const run = this.loadNextPage();
+    this.inflight = run;
+    return run;
+  }
+
+  private async loadNextPage(): Promise<void> {
     const mine = this.gen;
     this.loadingMore = true;
     try {
@@ -203,9 +212,8 @@ export class HistoryController {
     // Solo al pinchar otra rama: un snapshot nuevo no debe devolver la selección al último commit.
     if (!changed || !name || !tipSha) return;
     // Grafo completo: el commit puede no estar en las páginas cargadas; se pagina hasta dar con él.
-    // Sin tope en la espera: si la carga en curso no termina nunca (por ejemplo, un `loading` que se
-    // quedó a `true`), `focusBranch` abandonaba en vez de sondear para siempre, y el `focusSeq`
-    // impide que dos ramas pinchadas seguidas se pisen.
+    // La espera tiene tope (`FOCUS_WAIT_MS`): se compara con `deadline` en cada vuelta, y el
+    // `focusSeq` cancela la espera si se pincha otra rama por el medio.
     const deadline = Date.now() + FOCUS_WAIT_MS;
     for (let i = 0; i < 40 && !this.commits.some((c) => c.sha === tipSha) && this.hasMore; i++) {
       if (!(await this.waitIdle(mine, deadline))) return;
@@ -227,8 +235,11 @@ export class HistoryController {
       if (mine !== this.focusSeq || Date.now() > deadline) return false;
       const p = this.inflight;
       if (p) {
-        // El error de una carga ya queda en `error`/`loading`; aquí solo se espera a que acabe.
-        await p.catch(() => undefined);
+        // El error de una carga ya queda en `error`/`loading`; aquí solo se espera a que acabe,
+        // pero compitiendo con el tiempo que queda: si la promesa no se resuelve nunca, el bucle
+        // vuelve a comprobar `deadline` en vez de quedarse colgado en el `await`.
+        const left = deadline - Date.now();
+        await Promise.race([p.catch(() => undefined), new Promise((r) => setTimeout(r, Math.max(0, left)))]);
       } else {
         await new Promise((r) => setTimeout(r, 30));
       }

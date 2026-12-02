@@ -658,6 +658,15 @@ impl GitCliEngine {
 
     /// Página del historial de `rev` (rama, etiqueta o SHA), sin tocar HEAD ni la copia de trabajo.
     ///
+    /// La referencia se **resuelve** antes de pedir el log (`git rev-parse --verify
+    /// <rev>^{commit}`) y a `git log` se le pasa el SHA resultante, no el texto original:
+    /// cuando llega al log ya no queda nada que git pueda interpretar de otra forma. Con
+    /// eso, cualquier rev que no apunte a un commit — un blob (`HEAD:ruta`), una búsqueda
+    /// por mensaje (`:/texto`), un rango (`a..b`) — se queda en un error claro de
+    /// referencia. Se hace así, y no con una lista negra de caracteres, porque las formas
+    /// de `rev` de git son muchas (el `:` escapa a cualquier lista) y la resolución las
+    /// cubre todas de una vez: lo que no es un commit, no pasa.
+    ///
     /// Nombre único a propósito: el trait `GitServing` expone `log_ref_page` (lo que usa el
     /// servicio) y su implementación reenvía aquí, así que hay **un solo** nombre en todo el
     /// código. Un método inherente tiene prioridad sobre el del trait, así que el reenvío no se
@@ -670,9 +679,23 @@ impl GitCliEngine {
         limit: usize,
     ) -> GitResult<Vec<Commit>> {
         revision(rev)?;
-        // Un rango (`HEAD..otra`) o una expresión (`otra~2`) no es una rama ni una etiqueta:
-        // devolverían un historial parcial como si fuera el de la referencia pinchada.
+        // Defensa en profundidad, nada más: un rango (`HEAD..otra`) o una expresión
+        // (`otra~2`) no son una rama ni una etiqueta, y no merecen ni lanzar el rev-parse.
+        // El rechazo de verdad lo hace la resolución de abajo (`rev-parse --verify
+        // …^{commit}`), que también cubre lo que esta lista no puede (`:`, reflog, etc.).
         if rev.contains("..") || rev.contains('^') || rev.contains('~') || rev.contains("@{") {
+            return Err(GitError::InvalidReference(rev.to_owned()));
+        }
+        // Resolución a commit: el sufijo `^{commit}` hace que un blob (`HEAD:ruta`) o un
+        // árbol fallen aunque el objeto exista, y `--verify` exige exactamente un objeto.
+        let mut resolve = os(&["rev-parse", "--verify", "--end-of-options"]);
+        resolve.push(OsString::from(format!("{rev}^{{commit}}")));
+        let out = self.read_raw(repo, &resolve).await?;
+        let sha = out.stdout_lossy().trim().to_owned();
+        // Un SHA de objeto tiene 40 hex (SHA-1) o 64 (SHA-256). Si la salida trae más
+        // (un rango imprime varios, con `^` delante del excluido), tampoco es un commit.
+        let es_sha = matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit());
+        if !out.success() || !es_sha {
             return Err(GitError::InvalidReference(rev.to_owned()));
         }
         let capped = limit.clamp(1, MAX_LOG);
@@ -681,7 +704,8 @@ impl GitCliEngine {
         args.push(OsString::from(format!("--skip={}", skip.min(10_000_000))));
         args.extend(os(&["--no-color", "--no-show-signature", LOG_FORMAT]));
         args.push(OsString::from("--end-of-options"));
-        args.push(OsString::from(rev));
+        // El SHA resuelto, nunca el texto que llegó.
+        args.push(OsString::from(sha));
         args.push(OsString::from("--"));
         let out = self.read(repo, &args).await?;
         Ok(parse_commit_log(&out.stdout))
