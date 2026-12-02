@@ -242,6 +242,19 @@ describe('Archivos: hallazgos de IA como borradores (F2)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Copiar parche' }));
     expect(writeText).toHaveBeenCalledWith('return 3;');
   });
+
+  it('oculta los borradores anclados cuando el informe es de un commit anterior', async () => {
+    const ctx = await openFiles();
+    const review = aiReviewOf(ctx.tab);
+    review.report = draftReport(ctx.pr.detail!.id, 'commit-revisado-anterior');
+    review.loaded = true;
+    review.loadedPrId = ctx.pr.detail!.id;
+
+    await waitFor(() => expect(screen.queryByTestId('pr-ai-inline-draft')).toBeNull());
+    expect(screen.queryByTestId('pr-files-ai-toggle')).toBeNull();
+    expect(within(screen.getByRole('list', { name: 'Archivos cambiados' })).queryByText('1 hallazgo de IA')).toBeNull();
+    expect(within(threadsRegion()).getByText('Buen punto, lo cubro.')).toBeInTheDocument();
+  });
 });
 
 describe('Conversación: hilos (PR-06)', () => {

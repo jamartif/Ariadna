@@ -35,8 +35,10 @@
   const here = $derived(inline.filter((th) => th.anchor?.path === path).sort((a, b) => (a.anchor?.line ?? 0) - (b.anchor?.line ?? 0)));
   /** Solo el informe de esta PR: nunca se mezclan hallazgos de una selección anterior. */
   const report = $derived(review.report?.prId === pr.detail?.id ? review.report : null);
+  /** Un push nuevo invalida las líneas del informe: no se anclan borradores a un diff que ya cambió. */
+  const stale = $derived(report !== null && pr.detail?.sourceCommit !== null && report.sourceCommit !== pr.detail?.sourceCommit);
   const aiInline = $derived(
-    report?.comments.filter((c): c is AiReviewComment & { anchor: NonNullable<AiReviewComment['anchor']> } => c.anchor !== null) ?? []
+    stale ? [] : (report?.comments.filter((c): c is AiReviewComment & { anchor: NonNullable<AiReviewComment['anchor']> } => c.anchor !== null) ?? [])
   );
   const aiHere = $derived(aiInline.filter((c) => pathText(c.anchor.path) === path).sort((a, b) => a.anchor.line - b.anchor.line));
   type InlineRow =
