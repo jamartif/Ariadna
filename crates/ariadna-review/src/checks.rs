@@ -1,18 +1,20 @@
 //! Checks deterministas de la revisión (§3.8 del plan).
 //!
-//! Validaciones propias en Rust puro, sin LLM y sin builds ni statuses del
-//! proveedor (la fase F2 añadirá `builds_for_pr`). Cada regla produce un
-//! [`LocalCheck`] con id estable; la regla de veredicto es la de §3.8:
+//! Validaciones propias en Rust puro, sin LLM. Los builds y estados vienen del
+//! proveedor ya descargados. Cada regla produce un [`LocalCheck`] con id
+//! estable; la regla de veredicto es la de §3.8:
 //!
 //! - `fail` si hay conflictos de merge o algún hallazgo `critical` (local o de
-//!   la IA) o una política bloqueante fallida;
-//! - `pending` si hay políticas bloqueantes en curso;
+//!   la IA), una política bloqueante fallida o un build fallido;
+//! - `pending` si hay políticas bloqueantes o builds en curso;
+//! - `unknown` si no se pudieron leer los builds (scope ausente) y no hay nada
+//!   que ya decida fail/pending;
 //! - `pass` en otro caso.
 
 use ariadna_ai::prompt::{has_conflict_markers, is_sensitive_path, redact_secrets};
 use ariadna_hosting::{CheckStatus, FilePatch, PolicyCheck};
 
-use crate::model::{CheckVerdictStatus, LocalCheck, Severity};
+use crate::model::{BuildInfo, CheckVerdictStatus, LocalCheck, Severity};
 
 /// Umbral de «PR grande» (§3.8): > 400 líneas cambiadas.
 const MAX_CHANGED_LINES: u32 = 400;
@@ -213,11 +215,20 @@ pub fn verdict(
     merge_conflicts: bool,
     local: &[LocalCheck],
     policies: &[PolicyCheck],
+    builds: &[BuildInfo],
+    statuses: &[PolicyCheck],
+    unknown_checks: bool,
     ai_critical: u32,
 ) -> CheckVerdictStatus {
     if merge_conflicts
         || ai_critical > 0
         || local.iter().any(|c| c.severity == Severity::Critical)
+        || builds
+            .iter()
+            .any(|b| matches!(b.status, CheckStatus::Failing | CheckStatus::Broken))
+        || statuses
+            .iter()
+            .any(|s| matches!(s.status, CheckStatus::Failing | CheckStatus::Broken))
         || policies.iter().any(|p| {
             p.blocking == Some(true)
                 && matches!(p.status, CheckStatus::Failing | CheckStatus::Broken)
@@ -228,8 +239,13 @@ pub fn verdict(
     if policies
         .iter()
         .any(|p| p.blocking == Some(true) && p.status == CheckStatus::Pending)
+        || builds.iter().any(|b| b.status == CheckStatus::Pending)
+        || statuses.iter().any(|s| s.status == CheckStatus::Pending)
     {
         return CheckVerdictStatus::Pending;
+    }
+    if unknown_checks {
+        return CheckVerdictStatus::Unknown;
     }
     CheckVerdictStatus::Pass
 }
@@ -298,6 +314,24 @@ fn es_ruta_de_test(path: &str) -> bool {
 mod tests {
     use super::*;
     use ariadna_hosting::{FileStatus, PrFileChange};
+
+    /// Atajo para las pruebas anteriores a F2 (sin builds ni degradación).
+    fn verdict(
+        merge_conflicts: bool,
+        local: &[LocalCheck],
+        policies: &[PolicyCheck],
+        ai_critical: u32,
+    ) -> CheckVerdictStatus {
+        super::verdict(
+            merge_conflicts,
+            local,
+            policies,
+            &[],
+            &[],
+            false,
+            ai_critical,
+        )
+    }
 
     fn fichero(path: &str, patch: &str, adds: Option<u32>, dels: Option<u32>) -> FilePatch {
         FilePatch {
@@ -628,6 +662,71 @@ mod tests {
         assert_eq!(
             verdict(false, &local, &[politica(Passing, true)], 2),
             CheckVerdictStatus::Fail
+        );
+    }
+
+    #[test]
+    fn builds_y_scope_ausente_se_reflejan_en_el_veredicto() {
+        use ariadna_hosting::CheckStatus::*;
+        let build = |status| BuildInfo {
+            id: 7,
+            definition_name: "CI".into(),
+            status,
+            url: None,
+            failed_task: None,
+        };
+        // Un build fallido basta para fail, sin política.
+        assert_eq!(
+            super::verdict(false, &[], &[], &[build(Failing)], &[], false, 0),
+            CheckVerdictStatus::Fail
+        );
+        // Un build en curso deja la PR pendiente.
+        assert_eq!(
+            super::verdict(false, &[], &[], &[build(Pending)], &[], false, 0),
+            CheckVerdictStatus::Pending
+        );
+        // Sin scope de Build (Read) y sin nada que decida antes: unknown con motivo.
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[], true, 0),
+            CheckVerdictStatus::Unknown
+        );
+        // Una política bloqueante pendiente pesa más que la parte desconocida.
+        let pendiente = PolicyCheck {
+            name: "Reviewers".into(),
+            status: Pending,
+            blocking: Some(true),
+            url: None,
+            kind: Some("Minimum number of reviewers".into()),
+            build_id: None,
+        };
+        assert_eq!(
+            super::verdict(false, &[], &[pendiente], &[], &[], true, 0),
+            CheckVerdictStatus::Pending
+        );
+    }
+
+    #[test]
+    fn los_estados_externos_deciden_el_veredicto() {
+        use ariadna_hosting::CheckStatus::*;
+        let estado = |status| PolicyCheck {
+            name: "Sonar / quality-gate".into(),
+            status,
+            blocking: None,
+            url: None,
+            kind: Some("Status".into()),
+            build_id: None,
+        };
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[estado(Failing)], false, 0),
+            CheckVerdictStatus::Fail
+        );
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[estado(Pending)], false, 0),
+            CheckVerdictStatus::Pending
+        );
+        assert_eq!(
+            super::verdict(false, &[], &[], &[], &[], true, 0),
+            CheckVerdictStatus::Unknown
         );
     }
 }

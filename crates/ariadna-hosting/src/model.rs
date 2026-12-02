@@ -110,6 +110,38 @@ pub struct PolicyCheck {
     pub build_id: Option<u64>,
 }
 
+/// Build de validación de una pull request (Azure DevOps). La revisión con IA lo usa para
+/// completar el veredicto; `failed_task` sale del primer registro fallido del timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildInfo {
+    pub id: u64,
+    /// Nombre de la definición («CI», «Sonar»…).
+    pub definition_name: String,
+    pub status: CheckStatus,
+    pub url: Option<String>,
+    pub failed_task: Option<String>,
+}
+
+/// Contexto autoritativo adicional para la revisión con IA. Azure DevOps lo rellena con los
+/// builds de la PR y sus estados externos; el resto de proveedores devuelve el valor por
+/// defecto (vacío).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewContext {
+    pub builds: Vec<BuildInfo>,
+    /// Estados publicados en `pullrequests/{id}/statuses` (SonarCloud, checks externos…).
+    /// Se representan como [`PolicyCheck`] sin bloqueo porque la API no informa si bloquean.
+    pub statuses: Vec<PolicyCheck>,
+    /// Motivo por el que no se pudieron leer los builds (p. ej. falta Build (Read)). Vacío si
+    /// la lectura funcionó, aunque no hubiera builds.
+    pub builds_unknown_reason: Option<String>,
+    /// Motivo por el que no se pudieron evaluar los estados externos (401/403/404 o respuesta
+    /// inválida). Una lista vacía válida no rellena este campo. La revisión lo refleja como
+    /// `statuses-unknown` sin abortar.
+    pub statuses_unknown_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChecksSummary {

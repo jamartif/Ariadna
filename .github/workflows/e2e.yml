@@ -14,20 +14,9 @@ on:
           compara nada: el resto del trabajo sigue igual.
         type: boolean
         default: false
+  # Sin filtro de rutas en PR: `E2E y visual` es check obligatorio y, si el PR solo toca docs,
+  # nunca llegaba a ejecutarse y el PR quedaba bloqueado para siempre.
   pull_request:
-    paths:
-      - 'ui/**'
-      - 'src-tauri/**'
-      - 'crates/**'
-      - 'e2e/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      # `E2E y visual` es un check obligatorio de `main`: si un PR toca el gate del CI y este
-      # workflow no se dispara, el PR queda bloqueado para siempre. Los cambios del gate pasan por
-      # la suite completa.
-      - 'scripts/ci/**'
-      - '.github/workflows/**'
   push:
     branches: [main]
     paths:

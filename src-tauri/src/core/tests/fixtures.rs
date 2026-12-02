@@ -73,6 +73,13 @@ impl Norm {
                         .clone();
                 } else if key == Some("lastOpened") {
                     *s = "2026-01-01T00:00:00Z".to_owned();
+                } else if key == Some("authorDateIso") {
+                    // Linux conserva el offset explícito (`+00:00`) que se pasa a git; macOS y
+                    // Windows lo serializan como `Z`. La misma fecha debe producir el mismo fixture
+                    // en las tres plataformas.
+                    if let Some(prefix) = s.strip_suffix("+00:00") {
+                        *s = format!("{prefix}Z");
+                    }
                 } else if s.contains(&self.root) {
                     // En Windows las rutas de los mensajes llevan `\` (`C:\...\suelta`): tras
                     // sustituir la raíz se unifican los separadores en todo el texto, no solo
@@ -444,6 +451,7 @@ fn normalizador_estabiliza_rutas_shas_y_ids() {
         "operationId": 77,
         "tabId": "tab-42",
         "lastOpened": "2020-05-05T00:00:00Z",
+        "authorDateIso": "2026-01-04T12:00:00+00:00",
         "git": {"path": "/opt/git", "version": "2.43.0"},
     });
     n.walk(None, &mut v);
@@ -454,6 +462,7 @@ fn normalizador_estabiliza_rutas_shas_y_ids() {
     assert_eq!(v["operationId"], 1);
     assert_eq!(v["tabId"], "tab-1");
     assert_eq!(v["lastOpened"], "2026-01-01T00:00:00Z");
+    assert_eq!(v["authorDateIso"], "2026-01-04T12:00:00Z");
     assert_eq!(v["git"]["path"], "/usr/bin/git");
 }
 
