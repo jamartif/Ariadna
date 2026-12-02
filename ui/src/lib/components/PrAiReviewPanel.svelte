@@ -23,7 +23,7 @@
   let { pr, review }: { pr: PullRequestsController; review: PrReviewController } = $props();
 
   const d = $derived(pr.detail);
-  const r = $derived(review.report);
+  const r = $derived(review.report?.prId === d?.id ? review.report : null);
 
   // El informe queda obsoleto si la PR avanzó a otro commit de origen.
   $effect(() => {
@@ -33,7 +33,7 @@
   // Informe guardado de una sesión anterior: se pide una vez, sin volver a pagar la revisión.
   $effect(() => {
     const id = d?.id;
-    if (id !== undefined && id !== null && !review.loaded && !review.running && !review.loading) void review.load(id);
+    if (id !== undefined && id !== null && !review.loadedFor(id) && !review.running && !review.loading) void review.load(id);
   });
 
   const PHASE_LABEL: Record<AiReviewPhase, MessageKey> = {
