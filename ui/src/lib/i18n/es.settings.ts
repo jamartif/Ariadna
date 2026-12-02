@@ -147,6 +147,8 @@ export const esSettings = {
   'settings.accounts.help': 'Cómo crear un token de acceso personal (PAT)',
   'settings.accounts.readPerms': 'Para clonar y traer cambios',
   'settings.accounts.writePerms': 'Para subir cambios',
+  'settings.accounts.reviewPerms': 'Para revisar pull requests con IA',
+  'settings.accounts.aiReview.azure': 'Build (Read) y Work Items (Read).',
   'settings.accounts.open': 'Abrir guía de {name}',
   'settings.accounts.write.azure': 'Code → Read & write.',
   'settings.accounts.write.github': 'Contents → Read and write (token de grano fino) o «repo» (clásico).',

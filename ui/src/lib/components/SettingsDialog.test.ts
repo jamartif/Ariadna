@@ -264,6 +264,8 @@ describe('Ajustes: Cuentas, Acerca de y aviso de archivo dañado', () => {
     for (const n of ['Azure DevOps', 'GitHub', 'GitLab', 'Bitbucket']) expect(screen.getByText(n)).toBeInTheDocument();
     expect(screen.getAllByText('Para subir cambios')).toHaveLength(4);
     expect(screen.getByText('Code → Read.')).toBeInTheDocument();
+    expect(screen.getByText('Para revisar pull requests con IA')).toBeInTheDocument();
+    expect(screen.getByText('Build (Read) y Work Items (Read).')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Abrir guía de GitHub' }));
     expect(open).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/docs\.github\.com\//));
   });

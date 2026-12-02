@@ -3,14 +3,9 @@ name: ui
 # En pausa durante la migración: solo manual y en pull requests.
 # Para volver a activarlo en cada push, añade de nuevo `push:` con los mismos `paths`.
 on:
+  # Sin filtro de rutas: `ui-ok` es check obligatorio y, si el PR no toca `ui/**` (docs, solo Rust),
+  # nunca llegaba a ejecutarse y el PR quedaba bloqueado para siempre.
   pull_request:
-    paths:
-      - 'ui/**'
-      # Un cambio en el gate del CI (scripts/ci, workflows) tiene que pasar **todos** los checks
-      # obligatorios, incluidos los de este workflow: si no, el PR se queda bloqueado para siempre
-      # porque `ui-ok` nunca llega a ejecutarse.
-      - 'scripts/ci/**'
-      - '.github/workflows/**'
   workflow_dispatch:
 
 concurrency:
