@@ -113,6 +113,31 @@ async fn anthropic_lee_sse_de_herramienta_y_envia_la_clave_en_su_cabecera() {
 }
 
 #[tokio::test]
+async fn anthropic_prueba_la_conexion_con_un_mensaje_minimo() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("x-api-key", KEY))
+        .and(body_partial_json(json!({
+            "stream": false,
+            "max_tokens": 8
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "content": [{ "type": "text", "text": "OK" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let backend = AnthropicBackend::new(
+        EndpointConfig::new(endpoint(&server, ReviewBackend::Anthropic)),
+        secrets(),
+        "personal",
+    )
+    .unwrap();
+    backend.ping().await.unwrap();
+}
+
+#[tokio::test]
 async fn openai_compatible_une_deltas_y_pide_json_schema() {
     let server = MockServer::start().await;
     let body = concat!(

@@ -736,6 +736,14 @@ pub struct ModelPatch {
     pub model: Option<String>,
 }
 
+/// Resultado de probar un endpoint HTTP. Nunca incluye la clave ni el cuerpo del modelo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiEndpointTest {
+    /// Modelos publicados por `/models`; vacío en Anthropic.
+    pub models: Vec<String>,
+}
+
 /// Informe de cambios de un commit (propuesta de la IA, Markdown).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

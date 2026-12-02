@@ -435,9 +435,6 @@ pub struct AiSettings {
     pub claude_model: Option<String>,
     pub codex_model: Option<String>,
     pub copilot_model: Option<String>,
-    /// Backend HTTP opcional de la revisión. Los datos antiguos de `ai-settings.json` no
-    /// tenían este campo y siguen cargando con el CLI como valor por defecto.
-    pub review: ReviewSettings,
 }
 
 impl Default for AiSettings {
@@ -452,7 +449,6 @@ impl Default for AiSettings {
             claude_model: None,
             codex_model: None,
             copilot_model: None,
-            review: ReviewSettings::default(),
         }
     }
 }
@@ -751,7 +747,6 @@ impl AiSettings {
                 .map(str::to_owned);
             *slot = keep;
         }
-        self.review.sanitize();
     }
 
     /// Carga los ajustes; si el fichero no existe devuelve los valores por defecto.
@@ -851,9 +846,14 @@ mod tests {
     #[test]
     fn los_ajustes_antiguos_siguen_cargando_y_el_endpoint_se_normaliza() {
         let old = r#"{"enabled":true,"provider":"auto","maxContextBytes":100000}"#;
-        let mut settings: AiSettings = serde_json::from_str(old).unwrap();
-        assert_eq!(settings.review, ReviewSettings::default());
-        settings.review.endpoints.push(HttpEndpoint {
+        let settings: AiSettings = serde_json::from_str(old).unwrap();
+        assert!(settings.enabled);
+        let mut profile = crate::orchestrator::Profile::new(
+            "Personal",
+            crate::orchestrator::ProfileKind::Personal,
+        );
+        assert_eq!(profile.review, ReviewSettings::default());
+        profile.review.endpoints.push(HttpEndpoint {
             id: "nan".into(),
             label: "NaN".into(),
             backend: ReviewBackend::OpenAiCompat,
@@ -863,14 +863,30 @@ mod tests {
             json_mode: JsonMode::Object,
             max_output_tokens: 512,
         });
-        settings.review.active_endpoint = Some("nan".into());
-        settings.review.backend = ReviewBackend::OpenAiCompat;
-        settings.sanitize();
+        profile.review.active_endpoint = Some("nan".into());
+        profile.review.backend = ReviewBackend::OpenAiCompat;
+        profile.review.sanitize();
         assert_eq!(
-            settings.review.endpoints[0].base_url,
+            profile.review.endpoints[0].base_url,
             "https://api.nan.builders/v1"
         );
-        assert_eq!(settings.review.active_endpoint.as_deref(), Some("nan"));
+        assert_eq!(profile.review.active_endpoint.as_deref(), Some("nan"));
+    }
+
+    #[test]
+    fn los_endpoints_no_se_comparten_entre_perfiles() {
+        let mut personal = crate::orchestrator::Profile::new(
+            "Personal",
+            crate::orchestrator::ProfileKind::Personal,
+        );
+        let empresa =
+            crate::orchestrator::Profile::new("Empresa", crate::orchestrator::ProfileKind::Empresa);
+        personal.review = ReviewSettings {
+            backend: ReviewBackend::OpenAiCompat,
+            ..ReviewSettings::default()
+        };
+        assert_eq!(personal.review.backend, ReviewBackend::OpenAiCompat);
+        assert_eq!(empresa.review.backend, ReviewBackend::Cli);
     }
 
     fn sample() -> AiSuggestion {

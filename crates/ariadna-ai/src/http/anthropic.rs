@@ -42,6 +42,41 @@ impl AnthropicBackend {
             profile: profile.into(),
         })
     }
+
+    /// Mensaje mínimo sin streaming para el botón «Probar conexión».
+    pub async fn ping(&self) -> Result<(), AiError> {
+        let endpoint = self.client.endpoint();
+        let key = self.secrets.api_key(&self.profile, &endpoint.id)?;
+        let base = endpoint.normalized_base_url()?;
+        let url = if base.path().trim_end_matches('/').ends_with("/v1") {
+            push_path(&base, "/messages")?
+        } else {
+            push_path(&base, "/v1/messages")?
+        };
+        let body = json!({
+            "model": endpoint.model,
+            "max_tokens": 8,
+            "stream": false,
+            "messages": [{ "role": "user", "content": "Responde solo: OK" }],
+        });
+        let response = self
+            .client
+            .checked(self.client.post_anthropic(url, &key, &body), &key)
+            .await?;
+        let body = self.client.read_capped(response).await?;
+        let value: Value = parse_json(&body)?;
+        let has_content = value
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|content| !content.is_empty());
+        if has_content {
+            Ok(())
+        } else {
+            Err(AiError::BadOutput(
+                "Anthropic respondió sin contenido al probar la conexión".into(),
+            ))
+        }
+    }
 }
 
 #[async_trait]

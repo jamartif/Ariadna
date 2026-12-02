@@ -61,6 +61,9 @@ pub struct Profile {
     /// Endpoints HTTP para los que el usuario ya aceptó enviar el contexto en este perfil.
     #[serde(default)]
     pub review_consent: BTreeSet<String>,
+    /// Endpoints HTTP y límites de revisión propios de este perfil. No contiene claves.
+    #[serde(default)]
+    pub review: crate::models::ReviewSettings,
     pub max_context_bytes: usize,
     /// Directorio de configuración aislado por proveedor (si el proveedor lo permite).
     pub config_dirs: BTreeMap<ProviderId, PathBuf>,
@@ -86,6 +89,7 @@ impl Profile {
             enabled,
             consent: BTreeSet::new(),
             review_consent: BTreeSet::new(),
+            review: crate::models::ReviewSettings::default(),
             max_context_bytes: DEFAULT_MAX_CONTEXT_BYTES,
             config_dirs: BTreeMap::new(),
             isolated: None,
