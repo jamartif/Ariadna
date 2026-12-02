@@ -21,9 +21,11 @@ usa [versionado semántico](https://semver.org/lang/es/).
   texto) y cancelación de la petición. Solo se aceptan URL `https`, o `http` en `localhost`.
 - **Clave de API en el llavero del sistema**, o solo en memoria durante la sesión si el llavero no
   está disponible (`AI_KEYRING_UNAVAILABLE`). La clave no se guarda en `ai-settings.json` ni aparece
-  en registros, eventos ni errores. Se pide consentimiento antes de enviar nada al endpoint.
+  en registros, eventos ni errores. Se pide consentimiento antes de enviar una revisión al endpoint
+  (la prueba de conexión no lo pide: solo envía un mensaje mínimo o consulta `/models`).
 - **Ajustes de revisión por perfil** (Personal y Empresa aislados), con «Probar conexión»
-  (`ai_test_endpoint`) y borrado de la clave (`ai_delete_api_key`).
+  (`ai_test_endpoint`). El comando de borrado de la clave (`ai_delete_api_key`) existe, pero la pantalla
+  aún no ofrece un botón para borrarla.
 - **Pantalla «Revisión de PR»** en los ajustes de IA: backend CLI o HTTP, endpoints y preajustes
   (NaN, OpenAI, Anthropic, Ollama local), guardar la clave o solo para la sesión, y límites. Probado
   solo con servidores simulados: **sin verificar** con claves reales.
