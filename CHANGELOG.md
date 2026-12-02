@@ -16,6 +16,17 @@ usa [versionado semántico](https://semver.org/lang/es/).
   Nunca se muestran como hilos reales y se ocultan si el informe está obsoleto (la PR avanzó).
 - **«Copiar parche»** desde la sugerencia de corrección de un hallazgo.
 - **Ayuda del PAT de Azure DevOps** con los permisos `Build (Read)` y `Work Items (Read)`.
+- **Backends HTTP para la revisión con IA** (Anthropic y compatibles con OpenAI, como NaN): respuesta
+  en streaming, salida JSON estructurada con reintento (`json_schema`, luego `json_object`, luego
+  texto) y cancelación de la petición. Solo se aceptan URL `https`, o `http` en `localhost`.
+- **Clave de API en el llavero del sistema**, o solo en memoria durante la sesión si el llavero no
+  está disponible (`AI_KEYRING_UNAVAILABLE`). La clave no se guarda en `ai-settings.json` ni aparece
+  en registros, eventos ni errores. Se pide consentimiento antes de enviar nada al endpoint.
+- **Ajustes de revisión por perfil** (Personal y Empresa aislados), con «Probar conexión»
+  (`ai_test_endpoint`) y borrado de la clave (`ai_delete_api_key`).
+- **Pantalla «Revisión de PR»** en los ajustes de IA: backend CLI o HTTP, endpoints y preajustes
+  (NaN, OpenAI, Anthropic, Ollama local), guardar la clave o solo para la sesión, y límites. Probado
+  solo con servidores simulados: **sin verificar** con claves reales.
 - **Guion de verificación de Azure DevOps** y pruebas de accesibilidad y rendimiento con fixtures
   sintéticos. La verificación contra un Azure DevOps real sigue **pendiente** (sin verificar).
 - **Backend HTTP de revisión (F3, Rust)**: Anthropic Messages y OpenAI-compatible/NaN con SSE,
