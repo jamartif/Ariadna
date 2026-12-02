@@ -149,6 +149,8 @@ export const enSettings: Record<keyof typeof esSettings, string> = {
   'settings.accounts.help': 'How to create a personal access token (PAT)',
   'settings.accounts.readPerms': 'To clone and pull changes',
   'settings.accounts.writePerms': 'To push changes',
+  'settings.accounts.reviewPerms': 'To review pull requests with AI',
+  'settings.accounts.aiReview.azure': 'Build (Read) and Work Items (Read).',
   'settings.accounts.open': 'Open the {name} guide',
   'settings.accounts.write.azure': 'Code → Read & write.',
   'settings.accounts.write.github': 'Contents → Read and write (fine-grained token) or “repo” (classic).',

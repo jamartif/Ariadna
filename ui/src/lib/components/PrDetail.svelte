@@ -296,7 +296,7 @@
           </section>
         </div>
       {:else if pr.view === 'files'}
-        <PrFiles {pr} />
+        <PrFiles {pr} {review} />
       {:else if pr.view === 'aiReview'}
         <PrAiReviewPanel {pr} {review} />
       {:else}
