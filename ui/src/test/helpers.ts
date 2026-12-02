@@ -2,6 +2,7 @@ import { waitFor } from '@testing-library/svelte';
 import { createMockApi, type MockOptions } from '$lib/api/mockApi';
 import { setLocale } from '$lib/i18n';
 import { AppStore } from '$lib/stores/app.svelte';
+import { resetMenuEcho } from '$lib/shortcuts/registry';
 import { TabState } from '$lib/stores/tab.svelte';
 import { settings } from '$lib/stores/settings.svelte';
 import { toasts } from '$lib/stores/toasts.svelte';
@@ -31,6 +32,9 @@ export async function readyApp(opts: MockOptions = {}) {
 
 export function resetGlobals() {
   toasts.clear();
+  // La ventana antieco del menú nativo es estado de módulo: sin esto, un Ctrl+T de una prueba
+  // descarta el `tab.new` de la siguiente como si fuera su eco.
+  resetMenuEcho();
   localStorage.clear();
   settings.theme = 'system';
   settings.density = 'comfortable';
