@@ -10,15 +10,9 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/rust.yml"
+  # Sin filtro de rutas en PR: `rust-ok` es check obligatorio y, si el PR solo toca docs, nunca
+  # llegaba a ejecutarse y el PR quedaba bloqueado para siempre.
   pull_request:
-    paths:
-      - "crates/**"
-      - "src-tauri/**"
-      - "ui/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - ".github/workflows/rust.yml"
   workflow_dispatch:
 
 env:
