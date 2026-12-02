@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { t } from '$lib/i18n';
   import type { MessageKey } from '$lib/i18n';
   import { toApiError, type AiAccount, type AiChoice, type AiProfileKind, type ApiError, type CliStatus, type HttpEndpoint, type HttpReviewBackend, type JsonMode, type ReviewSettings } from '$lib/api/types';
@@ -143,6 +144,7 @@
     const signature = JSON.stringify(next);
     if (!profileChanged && (signature === reviewSynced || reviewDirty)) return;
     reviewProfile = profile;
+    if (profileChanged) resetKeyDraft();
     reviewDirty = false;
     reviewSynced = signature;
     const copy = cloneReview(next);
@@ -162,6 +164,18 @@
     reviewError = null;
   }
 
+  /** Una clave tecleada pertenece a un único perfil y endpoint: nunca se reutiliza al cambiar de destino. */
+  function resetKeyDraft(): void {
+    keyDraft = '';
+    keySessionOnly = false;
+    keyError = null;
+    keyringUnavailable = false;
+    testModels = [];
+    testStatus = null;
+  }
+
+  onDestroy(resetKeyDraft);
+
   function setReviewBackend(backend: 'cli' | 'http'): void {
     if (!reviewDraft) return;
     if (backend === 'cli') {
@@ -180,11 +194,8 @@
     if (!reviewDraft) return;
     const endpoint = reviewDraft.endpoints.find((candidate) => candidate.id === id);
     if (!endpoint) return;
+    if (selectedEndpoint !== endpoint.id) resetKeyDraft();
     selectedEndpoint = endpoint.id;
-    testModels = [];
-    testStatus = null;
-    keyError = null;
-    keyringUnavailable = false;
     if (reviewDraft.backend !== 'cli') {
       markReview({ ...reviewDraft, activeEndpoint: endpoint.id, backend: endpoint.backend });
     }
@@ -208,9 +219,8 @@
       backend: endpoint.backend
     };
     markReview(next);
+    resetKeyDraft();
     selectedEndpoint = endpoint.id;
-    testModels = [];
-    testStatus = null;
   }
 
   function addBlankEndpoint(): void {
@@ -224,9 +234,8 @@
       backend: endpoint.backend
     };
     markReview(next);
+    resetKeyDraft();
     selectedEndpoint = endpoint.id;
-    testModels = [];
-    testStatus = null;
   }
 
   function updateEndpoint(id: string, patch: Partial<HttpEndpoint>): void {
@@ -258,11 +267,8 @@
       backend: active ? (reviewDraft.backend === 'cli' ? reviewDraft.backend : active.backend) : 'cli'
     };
     markReview(next);
+    resetKeyDraft();
     selectedEndpoint = active?.id ?? null;
-    testModels = [];
-    testStatus = null;
-    keyError = null;
-    keyringUnavailable = false;
   }
 
   function updateReviewLimit(field: 'maxInputTokensPerCall' | 'maxTotalInputTokens' | 'maxFiles' | 'concurrency', value: string): void {
@@ -345,9 +351,7 @@
         await panel.api.aiSetApiKey(request);
         toasts.success(t('settings.ai.review.keySaved'));
       }
-      keyDraft = '';
-      keyringUnavailable = false;
-      testStatus = null;
+      resetKeyDraft();
     } catch (e) {
       const error = toApiError(e);
       keyError = error;

@@ -3,11 +3,15 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createMockApi } from '$lib/api/mockApi';
 import { setLocale } from '$lib/i18n';
-import { SettingsPanel } from '$lib/stores/settingsPanel.svelte';
+import { SettingsPanel, settingsUi } from '$lib/stores/settingsPanel.svelte';
 import AiSection from './AiSection.svelte';
+import SettingsDialog from '../SettingsDialog.svelte';
 
 beforeEach(() => setLocale('es'));
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  settingsUi.close();
+});
 
 async function setup(scenario?: string) {
   const api = createMockApi({ latency: 0, ...(scenario ? { scenario } : {}) });
@@ -50,6 +54,7 @@ describe('Ajustes: revisión de PR por HTTP', () => {
 
     await waitFor(() => expect(within(review).getByTestId('settings-ai-review-key')).toHaveValue(''));
     expect(api.__aiKeyWrites().at(-1)).toEqual({ profile: 'personal', endpointId: 'nan', sessionOnly: true });
+    expect(within(review).getByRole('checkbox', { name: /Solo esta sesión/ })).not.toBeChecked();
     expect(within(review).queryByText('clave-secreta')).toBeNull();
   });
 
@@ -87,5 +92,47 @@ describe('Ajustes: revisión de PR por HTTP', () => {
 
     await user.click(screen.getByLabelText('Personal', { selector: 'input[type=radio]' }));
     await waitFor(() => expect(within(review).getByRole('radio', { name: 'HTTP' })).toBeChecked());
+  });
+
+  it('limpia la clave y el modo sesión al cambiar de endpoint', async () => {
+    const user = userEvent.setup();
+    const { api, review } = await setup();
+    await user.click(within(review).getByTestId('settings-ai-review-preset-nan'));
+    await user.click(within(review).getByTestId('settings-ai-review-save'));
+    await waitFor(async () => expect((await api.aiUpdateSettings({})).review.endpoints).toHaveLength(1));
+    await user.click(within(review).getByTestId('settings-ai-review-preset-openai'));
+    await user.click(within(review).getByTestId('settings-ai-review-save'));
+    await waitFor(async () => expect((await api.aiUpdateSettings({})).review.endpoints).toHaveLength(2));
+
+    await user.type(within(review).getByTestId('settings-ai-review-key'), 'clave-para-openai');
+    await user.click(within(review).getByRole('checkbox', { name: /Solo esta sesión/ }));
+    await user.selectOptions(within(review).getByLabelText('Endpoint'), 'nan');
+
+    await waitFor(() => expect(within(review).getByTestId('settings-ai-review-key')).toHaveValue(''));
+    expect(within(review).getByRole('checkbox', { name: /Solo esta sesión/ })).not.toBeChecked();
+  });
+
+  it('limpia la clave al cambiar de perfil y al cerrar y reabrir la sección', async () => {
+    const user = userEvent.setup();
+    const { api, review } = await setup();
+    await user.click(within(review).getByTestId('settings-ai-review-preset-nan'));
+    await user.click(within(review).getByTestId('settings-ai-review-save'));
+    await waitFor(async () => expect((await api.aiUpdateSettings({ profile: 'personal' })).review.endpoints).toHaveLength(1));
+    await user.type(within(review).getByTestId('settings-ai-review-key'), 'clave-personal');
+    await user.click(within(review).getByRole('checkbox', { name: /Solo esta sesión/ }));
+
+    await user.click(screen.getByLabelText('Empresa', { selector: 'input[type=radio]' }));
+    await waitFor(() => expect(within(review).getByRole('radio', { name: 'CLI' })).toBeChecked());
+    await user.click(screen.getByLabelText('Personal', { selector: 'input[type=radio]' }));
+    await waitFor(() => expect(within(review).getByTestId('settings-ai-review-key')).toHaveValue(''));
+    expect(within(review).getByRole('checkbox', { name: /Solo esta sesión/ })).not.toBeChecked();
+
+    cleanup();
+    settingsUi.section = 'ai';
+    render(SettingsDialog, { props: { api: createMockApi({ latency: 0 }), tabId: 'tab-ariadna', onclose: () => undefined } });
+    const reopened = await screen.findByRole('group', { name: 'Revisión de PR' });
+    await user.click(within(reopened).getByTestId('settings-ai-review-preset-nan'));
+    expect(await within(reopened).findByTestId('settings-ai-review-key')).toHaveValue('');
+    expect(within(reopened).getByRole('checkbox', { name: /Solo esta sesión/ })).not.toBeChecked();
   });
 });
