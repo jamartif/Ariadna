@@ -190,6 +190,11 @@ const keyRuns = new Map<string, number>();
 /** Ventana en la que un elemento de menú se considera eco de la tecla que acaba de ejecutarse. */
 export const MENU_ECHO_MS = 250;
 
+/** Olvida los ecos pendientes: cada prueba parte sin teclas de la anterior y sin su ventana. */
+export function resetMenuEcho(): void {
+  keyRuns.clear();
+}
+
 /**
  * Ejecuta el atajo `id` por un elemento del menú nativo (evento `menu-action`). Si la misma tecla
  * lo acaba de ejecutar (aceleradores a la vez en menú y en la ventana) se ignora el eco, de modo
