@@ -5,10 +5,14 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::core::ai::ReviewSecrets;
 use ariadna_ai::resolve::SearchEnv;
-use ariadna_ai::{HttpEndpoint, JsonMode, ReviewBackend, ReviewSettings};
+use ariadna_ai::{
+    AiError, HttpEndpoint, JsonMode, ReviewBackend, ReviewSettings, SecretStore, SessionSecrets,
+};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -457,7 +461,7 @@ async fn la_regla_de_perfil_decide_con_que_perfil_se_genera_y_donde_se_guarda_el
 
 // ---------------------------------------------------------------- aislamiento, cuenta y login
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use ariadna_ai::login::TerminalLauncher;
 
@@ -538,6 +542,103 @@ async fn la_clave_de_sesion_no_llega_a_ajustes_eventos_ni_errores() {
     assert!(!format!("{:?}", ai.env.sink.all()).contains(SECRET));
 }
 
+struct LlaveroCaido;
+
+impl SecretStore for LlaveroCaido {
+    fn set_api_key(&self, _profile: &str, _endpoint_id: &str, _key: &str) -> Result<(), AiError> {
+        Err(AiError::KeyringUnavailable {
+            detail: "bloqueado".into(),
+        })
+    }
+    fn api_key(
+        &self,
+        _profile: &str,
+        _endpoint_id: &str,
+    ) -> Result<zeroize::Zeroizing<String>, AiError> {
+        Err(AiError::KeyringUnavailable {
+            detail: "bloqueado".into(),
+        })
+    }
+    fn delete_api_key(&self, _profile: &str, _endpoint_id: &str) -> Result<(), AiError> {
+        Err(AiError::KeyringUnavailable {
+            detail: "bloqueado".into(),
+        })
+    }
+}
+
+struct LlaveroSinEntrada;
+
+impl SecretStore for LlaveroSinEntrada {
+    fn set_api_key(&self, _profile: &str, _endpoint_id: &str, _key: &str) -> Result<(), AiError> {
+        Ok(())
+    }
+    fn api_key(
+        &self,
+        _profile: &str,
+        endpoint_id: &str,
+    ) -> Result<zeroize::Zeroizing<String>, AiError> {
+        Err(AiError::ApiKeyMissing {
+            endpoint: endpoint_id.to_owned(),
+        })
+    }
+    fn delete_api_key(&self, _profile: &str, _endpoint_id: &str) -> Result<(), AiError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn si_el_llavero_falla_sin_clave_de_sesion_se_conserva_el_error_del_llavero() {
+    let store = ReviewSecrets {
+        system: Arc::new(LlaveroCaido),
+        session: Arc::new(SessionSecrets::new()),
+    };
+    assert!(matches!(
+        store.api_key("personal", "nan"),
+        Err(AiError::KeyringUnavailable { .. })
+    ));
+    store
+        .session
+        .set_api_key("personal", "nan", "de-sesion")
+        .unwrap();
+    assert_eq!(
+        store.api_key("personal", "nan").unwrap().as_str(),
+        "de-sesion"
+    );
+
+    let sin_entrada = ReviewSecrets {
+        system: Arc::new(LlaveroSinEntrada),
+        session: Arc::new(SessionSecrets::new()),
+    };
+    assert!(matches!(
+        sin_entrada.api_key("personal", "nan"),
+        Err(AiError::ApiKeyMissing { .. })
+    ));
+}
+
+#[test]
+fn borrar_elimina_la_clave_del_llavero_y_de_la_sesion() {
+    let keyring = Arc::new(SessionSecrets::new());
+    let session = Arc::new(SessionSecrets::new());
+    keyring
+        .set_api_key("personal", "nan", "persistida")
+        .unwrap();
+    session.set_api_key("personal", "nan", "de-sesion").unwrap();
+    let env = Env::new();
+    env.core.set_review_secrets(Arc::new(ReviewSecrets {
+        system: keyring.clone(),
+        session: session.clone(),
+    }));
+    env.core.ai_delete_api_key("personal", "nan").unwrap();
+    assert!(matches!(
+        keyring.api_key("personal", "nan"),
+        Err(AiError::ApiKeyMissing { .. })
+    ));
+    assert!(matches!(
+        session.api_key("personal", "nan"),
+        Err(AiError::ApiKeyMissing { .. })
+    ));
+}
+
 #[tokio::test]
 async fn probar_endpoint_usa_models_y_no_expone_la_clave() {
     const SECRET: &str = "sk-endpoint-de-prueba";
@@ -590,7 +691,6 @@ async fn probar_endpoint_usa_models_y_no_expone_la_clave() {
         .unwrap();
     assert_eq!(result.models, vec!["modelo-local".to_owned()]);
     assert!(!format!("{result:?}").contains(SECRET));
-    assert!(ai.env.core.ai_delete_api_key("personal", "local").unwrap());
 }
 
 async fn use_claude_in(ai: &Ai, profile: &str) {

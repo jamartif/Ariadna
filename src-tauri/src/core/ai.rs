@@ -1467,10 +1467,29 @@ impl AppCore {
 
     /// Llavero nativo con respaldo en las claves exclusivas de esta sesión.
     pub(crate) fn review_secret_store(&self) -> Arc<dyn SecretStore> {
+        #[cfg(test)]
+        if let Some(store) = self
+            .inner
+            .review_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
+            return store;
+        }
         Arc::new(ReviewSecrets {
-            system: SystemSecrets,
+            system: Arc::new(SystemSecrets),
             session: Arc::clone(&self.inner.review_session_secrets),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_review_secrets(&self, store: Arc<dyn SecretStore>) {
+        *self
+            .inner
+            .review_secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(store);
     }
 
     /// `ai_preview_context`: lo que se enviaría, sin enviarlo ni preguntar nada.
@@ -2753,9 +2772,9 @@ impl AppCore {
 
 /// Lectura para la revisión: primero el llavero y, si no hay entrada o el llavero no está
 /// disponible, la clave que el usuario guardó solo para esta sesión.
-struct ReviewSecrets {
-    system: SystemSecrets,
-    session: Arc<SessionSecrets>,
+pub(crate) struct ReviewSecrets {
+    pub(crate) system: Arc<dyn SecretStore>,
+    pub(crate) session: Arc<SessionSecrets>,
 }
 
 impl SecretStore for ReviewSecrets {
@@ -2770,8 +2789,13 @@ impl SecretStore for ReviewSecrets {
     ) -> Result<zeroize::Zeroizing<String>, AiError> {
         match self.system.api_key(profile, endpoint_id) {
             Ok(key) => Ok(key),
-            Err(AiError::ApiKeyMissing { .. } | AiError::KeyringUnavailable { .. }) => {
-                self.session.api_key(profile, endpoint_id)
+            Err(AiError::ApiKeyMissing { .. }) => self.session.api_key(profile, endpoint_id),
+            Err(error @ AiError::KeyringUnavailable { .. }) => {
+                match self.session.api_key(profile, endpoint_id) {
+                    Ok(key) => Ok(key),
+                    Err(AiError::ApiKeyMissing { .. }) => Err(error),
+                    Err(other) => Err(other),
+                }
             }
             Err(error) => Err(error),
         }

@@ -117,6 +117,9 @@ pub(crate) struct Inner {
     pub(crate) review_backend: Mutex<Option<Arc<dyn ariadna_ai::LlmBackend>>>,
     /// Claves que el usuario aceptó conservar solo hasta cerrar Ariadna.
     pub(crate) review_session_secrets: Arc<SessionSecrets>,
+    /// Sustituto completo de llavero + sesión para las pruebas.
+    #[cfg(test)]
+    pub(crate) review_secrets: Mutex<Option<Arc<dyn ariadna_ai::SecretStore>>>,
     next_tab: AtomicU64,
     /// ¿Ventana con el foco? El sondeo de respaldo solo corre enfocado.
     focused: Arc<AtomicBool>,
@@ -297,6 +300,8 @@ impl AppCore {
                 #[cfg(test)]
                 review_backend: Mutex::new(None),
                 review_session_secrets: Arc::new(SessionSecrets::new()),
+                #[cfg(test)]
+                review_secrets: Mutex::new(None),
                 next_tab: AtomicU64::new(1),
                 focused: Arc::new(AtomicBool::new(true)),
                 watch_notice_sent: Arc::new(AtomicBool::new(false)),
