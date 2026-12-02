@@ -31,17 +31,17 @@ mod tests;
 pub use ai::{AiSettingsLoad, AiStore, StoredAi};
 pub use api::{
     AiAccounts, AiAccountsRequest, AiCommitOptions, AiCommitReport, AiCommitSuggestion,
-    AiConflictSuggestion, AiContextPreview, AiExcludeReason, AiExcludedFile, AiLoginInfo,
-    AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo, AiProviderState,
-    AiPullRequestOptions, AiPullRequestSuggestion, AiReviewBuild, AiReviewCategory,
-    AiReviewChangeKind, AiReviewCheckVerdict, AiReviewComment, AiReviewEvent, AiReviewEventKind,
-    AiReviewFileWalkthrough, AiReviewIntentMatch, AiReviewLocalCheck, AiReviewMissingTest,
-    AiReviewOptions, AiReviewPhase, AiReviewReport, AiReviewRisk, AiReviewSeverity, AiReviewSide,
-    AiReviewStats, AiReviewSuggestion, AiReviewSynthesis, AiReviewVerdict,
-    AiReviewWalkthroughGroup, AiReviewWalkthroughStatus, AiSettingsPatch, AiState, AmendDraft,
-    ApiSessionEvent, ApiSessionEventKind, ApiSnapshot, AppEvent, AppState, CloneProgressEvent,
-    Closed, CommitResult, CredentialTest, Done, EventSink, GitInfo, HunkArg, ModelPatch,
-    NoticeEvent, OpenResult, PrConflictApplied, PrConflictFile, PrConflictOption,
+    AiConflictSuggestion, AiContextPreview, AiEndpointTest, AiExcludeReason, AiExcludedFile,
+    AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo,
+    AiProviderState, AiPullRequestOptions, AiPullRequestSuggestion, AiReviewBuild,
+    AiReviewCategory, AiReviewChangeKind, AiReviewCheckVerdict, AiReviewComment, AiReviewEvent,
+    AiReviewEventKind, AiReviewFileWalkthrough, AiReviewIntentMatch, AiReviewLocalCheck,
+    AiReviewMissingTest, AiReviewOptions, AiReviewPhase, AiReviewReport, AiReviewRisk,
+    AiReviewSeverity, AiReviewSide, AiReviewStats, AiReviewSuggestion, AiReviewSynthesis,
+    AiReviewVerdict, AiReviewWalkthroughGroup, AiReviewWalkthroughStatus, AiSettingsPatch, AiState,
+    AmendDraft, ApiSessionEvent, ApiSessionEventKind, ApiSnapshot, AppEvent, AppState,
+    CloneProgressEvent, Closed, CommitResult, CredentialTest, Done, EventSink, GitInfo, HunkArg,
+    ModelPatch, NoticeEvent, OpenResult, PrConflictApplied, PrConflictFile, PrConflictOption,
     PrConflictResolution, PrConflicts, SavedReport, SnapshotEvent, TabInfo,
 };
 pub use app::{default_data_dir, locate_git, AppConfig, AppCore, CLOSE_GRACE, SOFT_TAB_LIMIT};

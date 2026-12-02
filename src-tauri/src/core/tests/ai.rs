@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use ariadna_ai::resolve::SearchEnv;
 use ariadna_ai::{HttpEndpoint, JsonMode, ReviewBackend, ReviewSettings};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::{wait_until, Env};
 use crate::core::api::{AiCommitOptions, AiSettingsPatch, ApiSessionEventKind, AppEvent};
@@ -534,6 +536,61 @@ async fn la_clave_de_sesion_no_llega_a_ajustes_eventos_ni_errores() {
     assert!(!serde_json::to_string(&state).unwrap().contains(SECRET));
     assert!(!settings.contains(SECRET));
     assert!(!format!("{:?}", ai.env.sink.all()).contains(SECRET));
+}
+
+#[tokio::test]
+async fn probar_endpoint_usa_models_y_no_expone_la_clave() {
+    const SECRET: &str = "sk-endpoint-de-prueba";
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            format!("Bearer {SECRET}").as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{ "id": "modelo-local" }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let ai = Ai::new(ok_script).await;
+    let endpoint = HttpEndpoint {
+        id: "local".into(),
+        label: "Local".into(),
+        backend: ReviewBackend::OpenAiCompat,
+        base_url: server.uri(),
+        model: "modelo-local".into(),
+        requires_api_key: true,
+        json_mode: JsonMode::Object,
+        max_output_tokens: 512,
+    };
+    patch(
+        &ai,
+        AiSettingsPatch {
+            review: Some(ReviewSettings {
+                backend: ReviewBackend::OpenAiCompat,
+                endpoints: vec![endpoint],
+                active_endpoint: Some("local".into()),
+                ..ReviewSettings::default()
+            }),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await;
+    ai.env
+        .core
+        .ai_set_session_api_key("personal", "local", SECRET)
+        .unwrap();
+    let result = ai
+        .env
+        .core
+        .ai_test_endpoint("personal", "local")
+        .await
+        .unwrap();
+    assert_eq!(result.models, vec!["modelo-local".to_owned()]);
+    assert!(!format!("{result:?}").contains(SECRET));
+    assert!(ai.env.core.ai_delete_api_key("personal", "local").unwrap());
 }
 
 async fn use_claude_in(ai: &Ai, profile: &str) {

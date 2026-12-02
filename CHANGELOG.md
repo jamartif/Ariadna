@@ -22,7 +22,8 @@ usa [versionado semántico](https://semver.org/lang/es/).
   esquema JSON, cancelación de la petición en vuelo, listado de modelos y endpoints locales sin
   clave. Las claves se leen del llavero del sistema o de un almacén solo de sesión; nunca se guardan
   en `ai-settings.json` ni aparecen en errores. Los tests usan servidores simulados y no llaman a
-  proveedores reales.
+  proveedores reales. Cada perfil tiene sus endpoints, y se pueden probar y borrar sus claves desde
+  Rust sin exponerlas.
 
 ### Cambiado
 - **CI**: `rust-ok`, `ui-ok` y «E2E y visual» se ejecutan en todos los pull requests, también en los

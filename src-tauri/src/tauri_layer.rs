@@ -20,7 +20,7 @@ use crate::core::menu::{app_menu, effect_of, Effect, Entry, Role};
 use crate::core::{
     default_data_dir, locate_git, validate_external_url, AiAccounts, AiAccountsRequest,
     AiCommitOptions, AiCommitReport, AiCommitSuggestion, AiConflictSuggestion, AiContextPreview,
-    AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPullRequestOptions,
+    AiEndpointTest, AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPullRequestOptions,
     AiPullRequestSuggestion, AiReviewOptions, AiReviewReport, AiSettingsPatch, AiState, AmendDraft,
     ApiError, ApiSnapshot, AppConfig, AppCore, AppEvent, AppState, AuthOptions, CliStatus,
     CloneAuthArg, CloneMethod, Closed, CommitResult, ConflictResolution, ContinueResult,
@@ -592,6 +592,24 @@ async fn ai_set_session_api_key(
     key: String,
 ) -> Cmd<bool> {
     core.ai_set_session_api_key(&profile, &endpoint_id, &key)
+}
+
+#[tauri::command]
+async fn ai_delete_api_key(
+    core: State<'_, AppCore>,
+    profile: String,
+    endpoint_id: String,
+) -> Cmd<bool> {
+    core.ai_delete_api_key(&profile, &endpoint_id)
+}
+
+#[tauri::command]
+async fn ai_test_endpoint(
+    core: State<'_, AppCore>,
+    profile: String,
+    endpoint_id: String,
+) -> Cmd<AiEndpointTest> {
+    core.ai_test_endpoint(&profile, &endpoint_id).await
 }
 
 #[tauri::command]
@@ -1284,6 +1302,8 @@ pub fn run() {
             ai_update_settings,
             ai_set_api_key,
             ai_set_session_api_key,
+            ai_delete_api_key,
+            ai_test_endpoint,
             ai_preview_context,
             ai_generate_commit_message,
             ai_cancel,

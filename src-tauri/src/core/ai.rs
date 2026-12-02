@@ -25,8 +25,9 @@ use ariadna_ai::provider::DEFAULT_TIMEOUT;
 use ariadna_ai::resolve::{resolve_binary, SearchEnv};
 use ariadna_ai::{
     is_valid_model_name, suggested_models, AiContextPolicy, AiError, AiProvider, AiSettings,
-    Availability, CallContext, CliProvider, CliProviderConfig, CommitLanguage, CommitOptions,
-    HttpEndpoint, ProviderChoice, ProviderId, SecretStore, SessionSecrets, SystemSecrets,
+    AnthropicBackend, Availability, CallContext, CliProvider, CliProviderConfig, CommitLanguage,
+    CommitOptions, EndpointConfig, HttpEndpoint, OpenAiCompatBackend, ProviderChoice, ProviderId,
+    ReviewBackend, ReviewSettings, SecretStore, SessionSecrets, SystemSecrets,
     DEFAULT_MAX_CONTEXT_BYTES,
 };
 use ariadna_git::{
@@ -37,10 +38,10 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{
     AiAccounts, AiAccountsRequest, AiCommitOptions, AiCommitReport, AiCommitSuggestion,
-    AiConflictSuggestion, AiContextPreview, AiExcludeReason, AiExcludedFile, AiLoginInfo,
-    AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo, AiProviderState,
-    AiPullRequestOptions, AiPullRequestSuggestion, AiSettingsPatch, AiState, ApiSessionEvent,
-    ApiSessionEventKind, AppEvent, PrConflictOption, SavedReport,
+    AiConflictSuggestion, AiContextPreview, AiEndpointTest, AiExcludeReason, AiExcludedFile,
+    AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo,
+    AiProviderState, AiPullRequestOptions, AiPullRequestSuggestion, AiSettingsPatch, AiState,
+    ApiSessionEvent, ApiSessionEventKind, AppEvent, PrConflictOption, SavedReport,
 };
 use super::app::AppCore;
 use super::error::{ApiError, ApiResult};
@@ -102,6 +103,10 @@ impl StoredAi {
             ProfileKind::Personal => &self.personal,
             ProfileKind::Empresa => &self.empresa,
         }
+    }
+
+    fn review_for(&self, kind: ProfileKind) -> &ReviewSettings {
+        &self.profile_of(kind).review
     }
 
     fn profile_mut(&mut self) -> &mut Profile {
@@ -397,7 +402,7 @@ impl AiService {
             let mut review = review.clone();
             review.validate()?;
             review.sanitize();
-            next.settings.review = review;
+            next.profile_mut().review = review;
         }
         if let Some(b) = &patch.binary_path {
             let id = parse_provider(&b.id)?;
@@ -1086,7 +1091,7 @@ pub(crate) fn compose_state(st: &StoredAi, avail: &[(ProviderId, Availability)])
         choice: st.settings.provider,
         providers,
         max_context_bytes: st.settings.max_context_bytes,
-        review: st.settings.review.clone(),
+        review: profile.review.clone(),
     }
 }
 
@@ -1365,8 +1370,70 @@ impl AppCore {
         Ok(true)
     }
 
-    fn validate_review_key(&self, profile: &str, endpoint_id: &str, key: &str) -> ApiResult<()> {
+    /// Borra la clave del llavero y la copia de esta sesión para ese perfil y endpoint.
+    pub fn ai_delete_api_key(&self, profile: &str, endpoint_id: &str) -> ApiResult<bool> {
         parse_profile(profile)?;
+        if endpoint_id.trim().is_empty() || endpoint_id.len() > 64 {
+            return Err(ApiError::new(
+                "AI_ENDPOINT_INVALID",
+                "el identificador del endpoint no es válido",
+                None,
+            ));
+        }
+        self.review_secret_store()
+            .delete_api_key(profile.trim(), endpoint_id.trim())?;
+        Ok(true)
+    }
+
+    /// Prueba la conexión con el endpoint: `/models` para OpenAI-compatible o un mensaje
+    /// mínimo para Anthropic. No devuelve ni registra la clave.
+    pub async fn ai_test_endpoint(
+        &self,
+        profile: &str,
+        endpoint_id: &str,
+    ) -> ApiResult<AiEndpointTest> {
+        let kind = parse_profile(profile)?;
+        let st = self.ai().snapshot();
+        let endpoint = st
+            .review_for(kind)
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.id == endpoint_id.trim())
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::new(
+                    "AI_ENDPOINT_INVALID",
+                    "el endpoint no existe en los ajustes de revisión",
+                    None,
+                )
+            })?;
+        endpoint.validate()?;
+        let config = EndpointConfig::new(endpoint.clone()).with_timeout(Duration::from_secs(30));
+        let secrets = self.review_secret_store();
+        let models = match endpoint.backend {
+            ReviewBackend::OpenAiCompat => {
+                OpenAiCompatBackend::new(config, secrets, kind.dir_name())?
+                    .models()
+                    .await?
+            }
+            ReviewBackend::Anthropic => {
+                AnthropicBackend::new(config, secrets, kind.dir_name())?
+                    .ping()
+                    .await?;
+                Vec::new()
+            }
+            ReviewBackend::Cli => {
+                return Err(AiError::InvalidEndpoint(
+                    "«Probar conexión» requiere un endpoint HTTP".into(),
+                )
+                .into())
+            }
+        };
+        Ok(AiEndpointTest { models })
+    }
+
+    fn validate_review_key(&self, profile: &str, endpoint_id: &str, key: &str) -> ApiResult<()> {
+        let kind = parse_profile(profile)?;
         let key = key.trim();
         if key.is_empty() || key.len() > 16_384 || key.chars().any(char::is_control) {
             return Err(ApiError::new(
@@ -1383,9 +1450,8 @@ impl AppCore {
             ));
         }
         let st = self.ai().snapshot();
-        if !st
-            .settings
-            .review
+        let review = st.review_for(kind);
+        if !review
             .endpoints
             .iter()
             .any(|endpoint| endpoint.id == endpoint_id.trim())

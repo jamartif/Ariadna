@@ -746,6 +746,7 @@ async fn el_camino_http_pide_consentimiento_antes_de_enviar_nada() {
     s.env
         .core
         .ai_update_settings(crate::core::api::AiSettingsPatch {
+            profile: Some("empresa".into()),
             review: Some(http_review_settings()),
             ..crate::core::api::AiSettingsPatch::default()
         })

@@ -11,6 +11,9 @@ compatible rechaza `response_format: json_schema` con 400/404/422, el backend pr
 `json_object` y después texto plano; el pipeline valida el JSON y hace un único reintento, por lo
 que dos respuestas inválidas dejan ese bloque como fallido.
 
+Los endpoints y sus límites son propios de cada perfil (Personal/Empresa). «Probar conexión» usa
+`GET /models` en OpenAI-compatible o un mensaje mínimo de Anthropic, con un timeout de 30 s.
+
 > **Estado del comportamiento remoto: SIN VERIFICAR salvo lo que se indica.** Lo único comprobado en esta máquina
 > (2026-12-01) es que `GET https://api.nan.builders/v1/models` **sin clave** responde `401` con
 > cuerpo `{"error":{"message":"Invalid API key.","type":"authentication_error","param":null,"code":"401"}}`.

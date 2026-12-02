@@ -43,6 +43,11 @@ impl EndpointConfig {
         self.cancel = Some(cancel);
         self
     }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
 }
 
 pub(crate) struct HttpEndpointClient {

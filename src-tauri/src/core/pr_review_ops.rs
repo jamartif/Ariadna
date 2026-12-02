@@ -142,7 +142,7 @@ impl AppCore {
         // Consentimiento por perfil y proveedor, con el texto propio de la revisión. Los
         // endpoints HTTP tienen su propia clave por perfil y no pasan por el plan del CLI.
         let (files, excluded, context_bytes) = consent_preview(&patches);
-        let http_endpoint = selected_http_endpoint(&st.settings.review)?;
+        let http_endpoint = selected_http_endpoint(&st.profile().review)?;
         if let Some(endpoint) = http_endpoint.as_ref() {
             self.ai_ask_review_consent(
                 endpoint,
