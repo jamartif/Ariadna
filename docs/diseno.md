@@ -139,6 +139,9 @@ fallaba al intentar copiar un `public/` inexistente (el build dejaba de ser repr
 
 - Lector de pantalla real (NVDA/VoiceOver) sin probar; axe en jsdom no sustituye la prueba manual.
 - axe contra la app Tauri real (E2E) sigue pendiente.
+- `a11y-responsive.test.ts` cubre en jsdom el modo apilado a 720 px CSS, ejecuta axe y comprueba
+  que las pantallas críticas conservan reglas `forced-colors`. jsdom no simula el modo de alto
+  contraste ni el zoom del sistema: eso sigue siendo manual.
 - El riel no lista stashes ni tags a propósito (viven en su vista central y en el diálogo);
   si se pide acceso directo, cabría una sección plegable reutilizando `stashOf`.
 - A 720×450 (zoom 200 %) el apilado deja la vista en 44 % de altura: el formulario de commit

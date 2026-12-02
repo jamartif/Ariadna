@@ -172,3 +172,14 @@ frontera cargada) y basta recargar el historial para verlo entero.
 | NF-5 colapsado y truncado de líneas largas | Lógica de interfaz (probada con tests de la UI, no con tiempos) |
 | NF-6 20 pestañas | Memoria y manejadores de watcher: requieren la app en marcha |
 | Windows / macOS | Solo se midió Linux (WSL, tmpfs) |
+
+Además, `ui/src/lib/perf-ui.test.ts` genera fixtures sintéticos y comprueba sin cronómetro de
+ventana las garantías estructurales: 50 000 cambios solo pintan una ventana de filas (NF-2), la
+lista virtual mantiene una ventana constante sobre 100 000 filas (NF-4), un diff de 200 000 líneas
+con una línea de 2 MB se colapsa/trunca (NF-5) y 20 pestañas pueden hibernar 19 (NF-6). Son
+pruebas de regresión, **no** certifican los umbrales de tiempo ni sustituyen las medidas de
+NF-1/NF-2/NF-6 con la app empaquetada.
+
+La suite E2E imprime `PERF NF-1 app lista desde la conexión: <ms>` en cada ejecución. Es una
+medida de humo para comparar runs de la misma máquina; no es el arranque en frío del instalador
+(el driver y el estado del sistema quedan fuera) ni un gate con umbral.
