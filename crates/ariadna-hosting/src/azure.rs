@@ -1532,12 +1532,9 @@ impl PullRequestProvider for AzureDevOps {
             Err(e) => return Err(e),
         };
         // Los estados externos se degradan sin abortar, pero el veredicto debe saber que no
-        // pudo evaluarlos. Una lista vacía también deja el estado como desconocido.
+        // pudo evaluarlos. Una lista vacía es un resultado válido: la PR no tiene estados
+        // externos y no debe marcar el veredicto como desconocido (§3.8 del plan).
         let (statuses, statuses_unknown_reason) = match self.pr_statuses_op(&op, id).await {
-            Ok(statuses) if statuses.is_empty() => (
-                statuses,
-                Some("La PR no publicó estados externos que evaluar.".to_owned()),
-            ),
             Ok(statuses) => (statuses, None),
             Err(e)
                 if matches!(

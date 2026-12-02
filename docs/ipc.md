@@ -403,9 +403,10 @@ Comportamiento:
   veredicto queda `unknown` (cuando nada anterior lo decide) y `checks.local` incluye
   `builds-unknown` con el motivo. Los estados externos viajan como `PolicyCheck` con
   `kind: "Status"` dentro de `checks.azure` y cuentan para el veredicto (fallido → `fail`,
-  pendiente → `pending`). Si la consulta falla o no publica estados, el veredicto queda
-  `unknown` y `checks.local` incluye `statuses-unknown` con el motivo. Si la PR supera el
-  tope global de tokens de entrada, error `AI_REVIEW_TOO_LARGE` (no se envía nada).
+  pendiente → `pending`). Si la consulta falla (401/403/404 o respuesta inválida), el
+  veredicto queda `unknown` y `checks.local` incluye `statuses-unknown` con el motivo; una
+  lista vacía válida no cuenta y puede dar `pass`. Si la PR supera el tope global de tokens
+  de entrada, error `AI_REVIEW_TOO_LARGE` (no se envía nada).
 - La revisión corre en su **propia ranura de cancelación** (plan §3.9): no pisa ni es
   pisada por el «Generar mensaje de commit» de la misma pestaña (`ai_cancel` solo toca la
   ranura de generaciones). Cerrar la pestaña o salir de la app cancela todas las ranuras,

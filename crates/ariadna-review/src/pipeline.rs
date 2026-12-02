@@ -135,7 +135,7 @@ pub struct ReviewContext {
     pub statuses: Vec<PolicyCheck>,
     /// Motivo si los builds no se pudieron leer (scope ausente); no aborta la revisión.
     pub builds_unknown_reason: Option<String>,
-    /// Motivo si no hay estados externos evaluables (403, recurso ausente o lista vacía).
+    /// Motivo si los estados externos no se pudieron leer (401/403/404 o respuesta inválida).
     pub statuses_unknown_reason: Option<String>,
     pub merge_conflicts: bool,
     /// Idioma de la UI: en él escribe el modelo sus comentarios (decisión 5 §8.4).
@@ -1150,6 +1150,39 @@ mod tests {
             .expect("informe sin estados");
         assert_eq!(informe.checks.status, CheckVerdictStatus::Unknown);
         assert!(informe
+            .checks
+            .local
+            .iter()
+            .any(|c| c.id == "statuses-unknown"));
+    }
+
+    #[tokio::test]
+    async fn sin_estados_externos_con_politicas_y_builds_en_verde_da_pass() {
+        let cancel = CancellationToken::new();
+        let registro = Registro::default();
+        let backend = FakeBackend::nuevo(&cancel);
+        let mut ctx = contexto(vec![grande(0, 20)], ReviewOptions::default());
+        ctx.policies = vec![PolicyCheck {
+            name: "Reviewers".into(),
+            status: CheckStatus::Passing,
+            blocking: Some(true),
+            url: None,
+            kind: Some("Minimum number of reviewers".into()),
+            build_id: None,
+        }];
+        ctx.builds = vec![BuildInfo {
+            id: 52,
+            definition_name: "CI".into(),
+            status: CheckStatus::Passing,
+            url: None,
+            failed_task: None,
+        }];
+        assert!(ctx.statuses.is_empty());
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe sin estados externos");
+        assert_eq!(informe.checks.status, CheckVerdictStatus::Pass);
+        assert!(!informe
             .checks
             .local
             .iter()

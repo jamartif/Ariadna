@@ -1084,7 +1084,7 @@ async fn review_context_degrada_estados_con_403_y_motivo() {
 }
 
 #[tokio::test]
-async fn review_context_marca_estados_ausentes_como_desconocidos() {
+async fn review_context_acepta_lista_vacia_de_estados() {
     let server = MockServer::start().await;
     ok(&server, "GET", BUILDS, json!({"value": []})).await;
     ok(
@@ -1098,8 +1098,7 @@ async fn review_context_marca_estados_ausentes_como_desconocidos() {
     let p = provider(&server, fast()).await;
     let ctx = p.review_context(9).await.unwrap();
     assert!(ctx.statuses.is_empty());
-    let reason = ctx.statuses_unknown_reason.expect("motivo por ausencia");
-    assert!(reason.contains("no publicó estados"), "{reason}");
+    assert!(ctx.statuses_unknown_reason.is_none());
 }
 
 #[tokio::test]
