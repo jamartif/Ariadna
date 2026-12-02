@@ -7,6 +7,14 @@ usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [Sin publicar]
 
+## [0.1.0-alpha.19] - 2026-12-02
+
+**Respecto a `v0.1.0-alpha.18`:** la revisión de pull requests con IA suma los checks completos de
+Azure DevOps (builds y estados), los hallazgos en línea en el diff y los **backends HTTP** (Anthropic y
+compatibles con OpenAI, como NaN) con la clave en el llavero. **Sigue sin publicar nada en Azure
+DevOps** y **Azure DevOps real y los backends HTTP con clave real están sin verificar**: solo se
+probaron con servidores simulados.
+
 ### Añadido
 - **Checks completos de Azure DevOps en la revisión con IA**: builds de la PR (con la primera tarea
   fallida), estados externos y contexto de revisión; commits paginados. El veredicto cuenta políticas,
@@ -31,12 +39,6 @@ usa [versionado semántico](https://semver.org/lang/es/).
   solo con servidores simulados: **sin verificar** con claves reales.
 - **Guion de verificación de Azure DevOps** y pruebas de accesibilidad y rendimiento con fixtures
   sintéticos. La verificación contra un Azure DevOps real sigue **pendiente** (sin verificar).
-- **Backend HTTP de revisión (F3, Rust)**: Anthropic Messages y OpenAI-compatible/NaN con SSE,
-  esquema JSON, cancelación de la petición en vuelo, listado de modelos y endpoints locales sin
-  clave. Las claves se leen del llavero del sistema o de un almacén solo de sesión; nunca se guardan
-  en `ai-settings.json` ni aparecen en errores. Los tests usan servidores simulados y no llaman a
-  proveedores reales. Cada perfil tiene sus endpoints, y se pueden probar y borrar sus claves desde
-  Rust sin exponerlas.
 
 ### Cambiado
 - **CI**: `rust-ok`, `ui-ok` y «E2E y visual» se ejecutan en todos los pull requests, también en los
