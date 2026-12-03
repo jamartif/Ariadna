@@ -60,7 +60,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "ariadna-ai"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "ariadna-process",
  "async-trait",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "ariadna-app"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "ariadna-ai",
  "ariadna-git",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "ariadna-git"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "ariadna-hosting",
  "ariadna-process",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "ariadna-hosting"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "async-trait",
  "rcgen",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "ariadna-process"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "command-group",
  "thiserror 2.0.21",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "ariadna-review"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "ariadna-ai",
  "ariadna-hosting",
