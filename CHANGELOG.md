@@ -7,6 +7,26 @@ usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [Sin publicar]
 
+## [0.1.0-alpha.20] - 2026-12-03
+
+**Respecto a `v0.1.0-alpha.19`:** la revisión de pull requests con IA paraleliza los bloques para
+reducir el tiempo en PRs con muchos archivos, ajusta el tamaño de bloque y el timeout en CLI, y
+corrige el orden del argumento de modelo en Codex. **Azure DevOps real y los backends HTTP con clave
+real siguen sin verificar.**
+
+### Cambiado
+- **Revisión con IA en paralelo** (#81): los bloques de revisión se ejecutan ahora con concurrencia
+  acotada (hasta 8 en paralelo), conservando la cancelación, la parada ante errores fatales, el orden
+  estable de resultados con deduplicación y el progreso coherente.
+- **Tamaño de bloque y timeout en CLI** (#81): los bloques se reducen a un presupuesto de 14 000
+  tokens y el timeout por llamada pasa a 180 s para evitar cortes en revisiones grandes.
+
+### Corregido
+- **CLI de Codex** (#81): el argumento `-m <modelo>` se pasa ahora antes de `-` (entrada estándar) en
+  `codex exec`.
+- **Truncado de líneas largas en revisión** (#81): una línea individual mayor que el bloque ya no se
+  descarta entera; se conserva su prefijo UTF-8 válido y se marca como truncada.
+
 ## [0.1.0-alpha.19] - 2026-12-02
 
 **Respecto a `v0.1.0-alpha.18`:** la revisión de pull requests con IA suma los checks completos de
