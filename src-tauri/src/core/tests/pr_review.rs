@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use ariadna_ai::resolve::SearchEnv;
 use ariadna_ai::{
-    AiError, HttpEndpoint, JsonMode, LlmBackend, LlmRequest, ReviewBackend, ReviewSettings,
+    AiError, HttpEndpoint, JsonMode, LlmBackend, LlmRequest, ProviderId, ReviewBackend,
+    ReviewSettings,
 };
 use ariadna_hosting::{
     Capabilities, CheckStatus, CompleteOptions, FilePatch, FileStatus, HostingError, HostingResult,
@@ -27,7 +28,7 @@ use crate::core::api::{
     AiReviewEvent, AiReviewEventKind, AiReviewPhase, AiReviewVerdict, AiReviewWalkthroughStatus,
 };
 use crate::core::pr_ops::PrReviewExtras;
-use crate::core::pr_review_ops::{review_error, selected_http_endpoint};
+use crate::core::pr_review_ops::{review_concurrency, review_error, selected_http_endpoint};
 use crate::core::{PrProviderFactory, StoredReport};
 
 // --- dobles -----------------------------------------------------------------------------------
@@ -306,6 +307,8 @@ struct FakeLlm {
     llamadas: AtomicUsize,
     fuera_de_rango: AtomicBool,
     cancelar_en: Option<usize>,
+    error_en: Option<usize>,
+    error: Option<AiError>,
     core: AppCore,
     tab: String,
 }
@@ -346,6 +349,11 @@ impl LlmBackend for FakeLlm {
                 self.core.ai().cancel_keyed(&self.tab, SLOT_REVIEW);
             }
         }
+        if self.error_en == Some(n) {
+            if let Some(error) = &self.error {
+                return Err(error.clone());
+            }
+        }
         if self.fuera_de_rango.load(Ordering::Relaxed) {
             return Ok(r#"{"schemaVersion":1,"files":[{"path":"src/f00.rs","walkthrough":"cambia","changeKind":"fix","comments":[{"side":"new","startLine":999,"endLine":999,"category":"bug","severity":"major","title":"linea inventada","body":"el modelo se fue","confidence":0.9}]}]}"#.into());
         }
@@ -358,6 +366,8 @@ impl LlmBackend for FakeLlm {
 struct LlmCfg {
     fuera_de_rango: bool,
     cancelar_en: Option<usize>,
+    error_en: Option<usize>,
+    error: Option<AiError>,
 }
 
 /// Escribe un CLI falso: basta con que exista para que el plan de IA lo encuentre (el
@@ -416,6 +426,8 @@ async fn setup(files: Vec<FilePatch>, cfg: LlmCfg) -> Setup {
         llamadas: AtomicUsize::new(0),
         fuera_de_rango: AtomicBool::new(cfg.fuera_de_rango),
         cancelar_en: cfg.cancelar_en,
+        error_en: cfg.error_en,
+        error: cfg.error,
         core: env.core.clone(),
         tab: tab.clone(),
     });
@@ -817,4 +829,59 @@ fn el_endpoint_http_activo_se_valida_antes_de_revisar() {
         selected_http_endpoint(&settings),
         Err(AiError::InvalidEndpoint(_))
     ));
+}
+
+#[test]
+fn la_concurrencia_separa_el_tope_de_cli_y_el_de_http() {
+    assert_eq!(review_concurrency(false, 8), 2, "CLI: máximo seguro");
+    assert_eq!(review_concurrency(false, 1), 1, "CLI: se respeta 1");
+    assert_eq!(review_concurrency(true, 8), 8, "HTTP: hasta 8");
+    assert_eq!(review_concurrency(true, 3), 3, "HTTP: valor del perfil");
+    assert_eq!(review_concurrency(true, 0), 1, "el mínimo siempre es 1");
+}
+
+#[tokio::test]
+async fn el_aviso_parcial_detalla_la_causa_real_y_redacta_la_salida() {
+    let secreto = format!("sk-{}", "B".repeat(48));
+    let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 4_000)).collect();
+    let s = setup(
+        files,
+        LlmCfg {
+            error_en: Some(1),
+            error: Some(AiError::ProviderFailed {
+                provider: ProviderId::Codex,
+                exit_code: Some(7),
+                detail: format!("token={secreto} {}", "x".repeat(5_000)),
+            }),
+            ..LlmCfg::default()
+        },
+    )
+    .await;
+
+    let report = s
+        .env
+        .core
+        .ai_review_pull_request(&s.tab, 5, None)
+        .await
+        .expect("informe parcial");
+    assert!(report.partial);
+
+    let eventos = eventos_review(&s.env);
+    let fin = eventos
+        .iter()
+        .rev()
+        .find(|e| matches!(e.kind, AiReviewEventKind::Finished { .. }))
+        .expect("evento finished");
+    let AiReviewEventKind::Finished { ok, error } = &fin.kind else {
+        panic!("esperaba finished, llegó {:?}", fin.kind);
+    };
+    assert!(!ok);
+    let aviso = error.as_ref().expect("aviso parcial");
+    assert_eq!(aviso.code, "AI_REVIEW_PARTIAL");
+    let detalle = aviso.detail.as_deref().expect("detalle técnico");
+    assert!(detalle.contains("bloques fallaron"), "{detalle}");
+    assert!(detalle.contains("error del CLI (código 7)"), "{detalle}");
+    assert!(detalle.contains("[REDACTED]"), "{detalle}");
+    assert!(!detalle.contains(&secreto), "la clave llegó al aviso");
+    assert!(detalle.chars().count() <= 700, "detalle demasiado largo");
 }

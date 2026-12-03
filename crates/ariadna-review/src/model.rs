@@ -263,6 +263,10 @@ pub struct ReviewReport {
     pub backend: String,
     /// La revisión se canceló o hubo bloques fallidos: el informe está incompleto.
     pub partial: bool,
+    /// Resumen de por qué quedó incompleto (bloques fallidos o síntesis), para el
+    /// detalle de `AI_REVIEW_PARTIAL`. Puede faltar en informes antiguos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_reason: Option<String>,
     pub checks: CheckVerdict,
     pub synthesis: Synthesis,
     /// Incluye los omitidos, con `omitted_reason`.
@@ -326,6 +330,7 @@ mod tests {
             created_at: 1_734_000_000_000,
             backend: "cli:claude".into(),
             partial: false,
+            partial_reason: None,
             checks: CheckVerdict {
                 status: CheckVerdictStatus::Pending,
                 azure: vec![PolicyCheck {

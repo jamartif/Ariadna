@@ -321,6 +321,7 @@ pub async fn run(
     let mut tokens_in: u64 = 0;
     let mut tokens_out: u64 = 0;
     let mut bloques_fallidos = 0usize;
+    let mut fallos = ResumenFallos::default();
     let total = chunks.len();
     let mut truncados = 0u32;
     // Último error de backend no fatal: si al final fallan TODOS los bloques
@@ -370,6 +371,7 @@ pub async fn run(
                         &mut tokens_in,
                         &mut tokens_out,
                         &mut bloques_fallidos,
+                        &mut fallos,
                         &mut truncados,
                         &mut ultimo_error_backend,
                     );
@@ -404,6 +406,7 @@ pub async fn run(
             &mut tokens_in,
             &mut tokens_out,
             &mut bloques_fallidos,
+            &mut fallos,
             &mut truncados,
             &mut ultimo_error_backend,
         );
@@ -438,6 +441,7 @@ pub async fn run(
     // --- 5. Síntesis opcional (§3.4 paso 7) ---------------------------------------
     let mut sintesis = sintesis_por_defecto(&ctx);
     let mut parcial = cancelado || bloques_fallidos > 0;
+    let mut sintesis_fallida = false;
     if !cancelado && total > 1 {
         progress.phase(Phase::Synthesis);
         let synthesis_schema = serde_json::from_str(schema_str(Schema::ReviewSynthesis)).ok();
@@ -472,9 +476,11 @@ pub async fn run(
                                 sintesis = s;
                             } else {
                                 parcial = true;
+                                sintesis_fallida = true;
                             }
                         } else {
                             parcial = true;
+                            sintesis_fallida = true;
                         }
                     }
                 }
@@ -482,7 +488,10 @@ pub async fn run(
             Err(ReviewError::Cancelled) => {
                 parcial = true;
             }
-            Err(_) => parcial = true,
+            Err(_) => {
+                parcial = true;
+                sintesis_fallida = true;
+            }
         }
     }
 
@@ -530,6 +539,24 @@ pub async fn run(
         .collect();
 
     let informado = files.iter().filter(|w| w.omitted_reason.is_none()).count() as u32;
+    let partial_reason = if cancelado {
+        Some("revisión cancelada".to_owned())
+    } else if parcial {
+        let mut motivos = Vec::new();
+        if let Some(resumen) = fallos.resumen(total) {
+            motivos.push(resumen);
+        }
+        if sintesis_fallida {
+            motivos.push("no se pudo generar la síntesis final".to_owned());
+        }
+        Some(if motivos.is_empty() {
+            "la revisión quedó incompleta".to_owned()
+        } else {
+            motivos.join("; ")
+        })
+    } else {
+        None
+    };
 
     Ok(ReviewReport {
         id: format!("pr-{}-{}", ctx.pr_id, ctx.source_commit),
@@ -539,6 +566,7 @@ pub async fn run(
         created_at: ahora_ms(),
         backend: ctx.backend_label.clone(),
         partial: parcial,
+        partial_reason,
         checks: CheckVerdict {
             status: veredicto,
             azure,
@@ -570,6 +598,137 @@ struct ChunkOutcome {
     revisiones: Option<Vec<FileReview>>,
     tokens: Vec<(u32, u32)>,
     error_backend: Option<ReviewError>,
+}
+
+/// Un motivo de fallo agrupado para el resumen de `AI_REVIEW_PARTIAL`.
+struct CausaFallo {
+    etiqueta: String,
+    bloques: usize,
+    detalle: Option<String>,
+}
+
+/// Agrupa los fallos por causa. La fusión se hace en orden de bloque, así que
+/// el resumen también es determinista aunque las llamadas terminen desordenadas.
+#[derive(Default)]
+struct ResumenFallos {
+    bloques: usize,
+    causas: Vec<CausaFallo>,
+}
+
+impl ResumenFallos {
+    fn registrar(&mut self, error: Option<&ReviewError>) {
+        self.bloques += 1;
+        let (etiqueta, detalle) = clasificar_fallo(error);
+        match self
+            .causas
+            .iter_mut()
+            .find(|causa| causa.etiqueta == etiqueta)
+        {
+            Some(causa) => {
+                causa.bloques += 1;
+                if causa.detalle.is_none() {
+                    causa.detalle = detalle;
+                }
+            }
+            None => self.causas.push(CausaFallo {
+                etiqueta,
+                bloques: 1,
+                detalle,
+            }),
+        }
+    }
+
+    fn resumen(&self, total: usize) -> Option<String> {
+        if self.bloques == 0 {
+            return None;
+        }
+        let mut partes = Vec::with_capacity(self.causas.len());
+        for causa in &self.causas {
+            let mut parte = if causa.bloques == 1 {
+                format!("1 por {}", causa.etiqueta)
+            } else {
+                format!("{} por {}", causa.bloques, causa.etiqueta)
+            };
+            if let Some(detalle) = &causa.detalle {
+                parte.push_str(&format!(": {detalle}"));
+            }
+            partes.push(parte);
+        }
+        let resumen = format!(
+            "{} de {} bloques fallaron: {}.",
+            self.bloques,
+            total,
+            partes.join("; ")
+        );
+        Some(ariadna_ai::parse::truncate_detail(&resumen, 700))
+    }
+}
+
+/// Clasifica un fallo de bloque con una etiqueta corta y un primer detalle útil.
+fn clasificar_fallo(error: Option<&ReviewError>) -> (String, Option<String>) {
+    let Some(error) = error else {
+        return ("salida JSON inválida tras el reintento".into(), None);
+    };
+    let texto = match error {
+        ReviewError::Backend(mensaje) | ReviewError::BadOutput(mensaje) => mensaje.clone(),
+        otro => otro.to_string(),
+    };
+    let (redactado, _) = ariadna_ai::prompt::redact_secrets(&texto);
+    let compacto = redactado.split_whitespace().collect::<Vec<_>>().join(" ");
+    let minusculas = compacto.to_lowercase();
+    let etiqueta = if minusculas.contains("tardó demasiado")
+        || minusculas.contains("timeout")
+        || minusculas.contains("timed out")
+    {
+        "timeout del backend".to_owned()
+    } else if minusculas.contains("demasiadas peticiones")
+        || minusculas.contains("rate limit")
+        || minusculas.contains("rate_limit")
+        || minusculas.contains("429")
+    {
+        "límite de peticiones".to_owned()
+    } else if let Some(codigo) = codigo_tras(&compacto, "(código ") {
+        format!("error del CLI (código {codigo})")
+    } else if let Some(status) = codigo_tras(&compacto, "HTTP ") {
+        format!("respuesta HTTP {status}")
+    } else if matches!(error, ReviewError::BadOutput(_))
+        || minusculas.contains("no utilizable")
+        || minusculas.contains("formato no reconocido")
+    {
+        "salida inválida del modelo".to_owned()
+    } else {
+        "error del backend".to_owned()
+    };
+    let detalle = detalle_corto(&compacto, &etiqueta);
+    (etiqueta, detalle)
+}
+
+fn codigo_tras(texto: &str, marca: &str) -> Option<u16> {
+    let resto = texto.split_once(marca)?.1;
+    let digitos: String = resto.chars().take_while(char::is_ascii_digit).collect();
+    (!digitos.is_empty())
+        .then(|| digitos.parse().ok())
+        .flatten()
+}
+
+/// Quita el prefijo común del error para no repetir la etiqueta y recorta la
+/// salida del CLI/HTTP a un tamaño seguro, sin secretos ni saltos de línea.
+fn detalle_corto(compacto: &str, etiqueta: &str) -> Option<String> {
+    let cuerpo = if etiqueta.starts_with("error del CLI") {
+        compacto
+            .split_once("). ")
+            .map(|(_, detalle)| detalle)
+            .unwrap_or(compacto)
+    } else if etiqueta.starts_with("respuesta HTTP") {
+        compacto
+            .split_once(": ")
+            .map(|(_, detalle)| detalle)
+            .unwrap_or(compacto)
+    } else {
+        compacto
+    };
+    let detalle = ariadna_ai::parse::truncate_detail(cuerpo, 180);
+    (!detalle.is_empty()).then_some(detalle)
 }
 
 /// Revisa un bloque y sus posibles reparaciones sin tocar el informe común.
@@ -678,6 +837,7 @@ fn fusionar_resultado(
     tokens_in: &mut u64,
     tokens_out: &mut u64,
     bloques_fallidos: &mut usize,
+    fallos: &mut ResumenFallos,
     truncados: &mut u32,
     ultimo_error_backend: &mut Option<ReviewError>,
 ) {
@@ -689,8 +849,8 @@ fn fusionar_resultado(
         *tokens_out += u64::from(*tout);
         progress.tokens(*tin, *tout);
     }
-    if let Some(error) = resultado.error_backend {
-        *ultimo_error_backend = Some(error);
+    if let Some(error) = &resultado.error_backend {
+        *ultimo_error_backend = Some(error.clone());
     }
 
     let comentarios_antes = comentarios.len();
@@ -749,6 +909,7 @@ fn fusionar_resultado(
     }
     if bloque_fallido {
         *bloques_fallidos += 1;
+        fallos.registrar(resultado.error_backend.as_ref());
     }
     progress.files_activity(&resultado.rutas, done, total, bloque_fallido);
     progress.partial_comments(&comentarios[comentarios_antes..]);
@@ -1647,6 +1808,12 @@ mod tests {
             .expect("informe");
 
         assert!(informe.partial, "un bloque fallido marca el parcial");
+        let motivo = informe
+            .partial_reason
+            .as_deref()
+            .expect("motivo del informe parcial");
+        assert!(motivo.contains("bloques fallaron"), "{motivo}");
+        assert!(motivo.contains("salida JSON inválida"), "{motivo}");
         assert_eq!(informe.files.len(), 12);
         let fallidos = informe
             .files
@@ -1722,6 +1889,11 @@ mod tests {
             .expect("informe");
 
         assert!(informe.partial, "el bloque con timeout marca el parcial");
+        let motivo = informe
+            .partial_reason
+            .as_deref()
+            .expect("motivo del informe parcial");
+        assert!(motivo.contains("timeout del backend"), "{motivo}");
         assert_eq!(informe.files.len(), 12);
         let fallidos = informe
             .files
@@ -1749,6 +1921,48 @@ mod tests {
             .expect("bloques")
             .iter()
             .any(|(_, _, failed)| *failed));
+    }
+
+    #[tokio::test]
+    async fn el_motivo_parcial_resume_el_error_del_cli_sin_secretos_ni_volcados() {
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            max_concurrency: 1,
+            ..ReviewOptions::default()
+        };
+        let ctx = contexto(files, opciones);
+        let cancel = sin_politicas();
+        let mut backend = FakeBackend::nuevo(&cancel);
+        // Se construye en tiempo de ejecución para no dejar una credencial
+        // con forma real en el repositorio.
+        let secreto = format!("sk-{}", "A".repeat(48));
+        backend.error = Some(AiError::ProviderFailed {
+            provider: ProviderId::Codex,
+            exit_code: Some(7),
+            detail: format!("token={secreto} {}", "x".repeat(5_000)),
+        });
+        backend.error_en = vec![1];
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe parcial");
+
+        let motivo = informe
+            .partial_reason
+            .as_deref()
+            .expect("motivo del informe parcial");
+        assert!(motivo.contains("1 de"), "{motivo}");
+        assert!(motivo.contains("error del CLI (código 7)"), "{motivo}");
+        assert!(motivo.contains("[REDACTED]"), "{motivo}");
+        assert!(!motivo.contains(&secreto), "la clave llegó al motivo");
+        assert!(!motivo.contains('\n'), "el detalle debe ser de una línea");
+        assert!(
+            motivo.chars().count() <= 700,
+            "el motivo no debe volcar la salida: {} caracteres",
+            motivo.chars().count()
+        );
     }
 
     #[tokio::test]

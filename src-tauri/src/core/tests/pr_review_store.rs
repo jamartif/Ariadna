@@ -23,6 +23,7 @@ fn informe(pr_id: u64, cuerpo: &str) -> ReviewReport {
         created_at: 1_734_000_000_000,
         backend: "cli:claude".into(),
         partial: false,
+        partial_reason: None,
         checks: CheckVerdict {
             status: CheckVerdictStatus::Pending,
             azure: vec![],
