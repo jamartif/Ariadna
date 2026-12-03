@@ -7,11 +7,16 @@
 //! solo muestra tamaños: el contenido no aparece en ningún log.
 
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
 use crate::models::AiError;
-use crate::provider::{AiProvider, CallContext, CliProvider, CliProviderConfig};
+use crate::provider::{AiProvider, CallContext, CliProvider};
+
+/// Timeout de cada llamada de revisión. Es mayor que [`crate::provider::DEFAULT_TIMEOUT`]
+/// para el CLI (120 s), que se mantiene para commit, resumen y conflictos.
+pub const REVIEW_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Petición a un backend LLM.
 pub struct LlmRequest {
@@ -90,16 +95,12 @@ impl CliBackend {
     /// Configuración del proveedor con el tope de salida de esta petición, sin mutar la
     /// base (el backend se puede compartir entre bloques de la misma revisión).
     fn provider_for(&self, max_output_bytes: Option<usize>) -> CliProvider {
-        match max_output_bytes {
-            Some(n) => {
-                let cfg = CliProviderConfig {
-                    max_output_bytes: n.max(1),
-                    ..self.provider.config().clone()
-                };
-                CliProvider::new(cfg)
-            }
-            None => self.provider.clone(),
+        let mut cfg = self.provider.config().clone();
+        if let Some(n) = max_output_bytes {
+            cfg.max_output_bytes = n.max(1);
         }
+        cfg.timeout = REVIEW_TIMEOUT;
+        CliProvider::new(cfg)
     }
 }
 
@@ -123,7 +124,10 @@ mod tests {
     //! lo que corre la CI, el binario no se construye).
     #![allow(clippy::unwrap_used)]
 
-    use super::LlmRequest;
+    use super::{LlmRequest, REVIEW_TIMEOUT};
+    use crate::models::ProviderId;
+    use crate::provider::{CliProvider, CliProviderConfig};
+    use crate::CliBackend;
 
     fn req(prompt: &str, system: Option<&str>) -> LlmRequest {
         LlmRequest {
@@ -141,5 +145,14 @@ mod tests {
         assert!(debug.contains("prompt_bytes"), "{debug}");
         assert!(!debug.contains("PROMPT-SECRETO-UNICO"), "{debug}");
         assert!(!debug.contains("SYSTEM-UNICO"), "{debug}");
+    }
+
+    #[test]
+    fn las_revisiones_usan_un_timeout_de_180_s() {
+        let mut cfg = CliProviderConfig::new(ProviderId::Codex, "/tmp/ariadna-test");
+        cfg.timeout = std::time::Duration::from_secs(1);
+        let backend = CliBackend::new(CliProvider::new(cfg));
+        assert_eq!(backend.provider_for(None).config().timeout, REVIEW_TIMEOUT);
+        assert_eq!(REVIEW_TIMEOUT, std::time::Duration::from_secs(180));
     }
 }

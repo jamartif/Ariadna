@@ -10,13 +10,14 @@
 //! Sin E/S de red: las llamadas al modelo las hace el [`LlmBackend`] que
 //! recibe, y el progreso se reporta por [`ReviewProgress`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ariadna_ai::prompt::is_sensitive_path;
 use ariadna_ai::{AiError, LlmBackend, LlmRequest};
 use ariadna_hosting::{FilePatch, PolicyCheck, WorkItemRef};
+use futures::{stream, StreamExt};
 use tokio_util::sync::CancellationToken;
 
 use crate::anchor;
@@ -27,7 +28,7 @@ use crate::model::{
     Synthesis, WalkthroughStatus,
 };
 use crate::numbered::{number_file, NumberedFile};
-use crate::parse::{parse_file_review, parse_synthesis};
+use crate::parse::{parse_file_review, parse_synthesis, FileReview};
 use crate::prompts::{repair_note, PrMeta, PromptBuilder};
 use crate::tokens::estimate_tokens;
 use crate::{schema_str, Schema};
@@ -97,11 +98,9 @@ impl std::error::Error for ReviewError {}
 pub struct ReviewOptions {
     /// Tope de tokens de entrada por llamada al modelo.
     ///
-    /// Por defecto 22 000: el CLI del proveedor tiene un timeout de 120 s y un
-    /// bloque de 60 000 tokens (el valor antiguo) no terminaba a tiempo con el
-    /// CLI frío o la máquina cargada. Con 22 000 cada llamada cabe holgadamente
-    /// en el timeout; a cambio salen más bloques y por tanto más llamadas, pero
-    /// ninguna se pierde por exceder el tiempo de espera.
+    /// Por defecto 14 000: los CLI responden mejor con bloques pequeños y la
+    /// revisión usa un timeout específico de 180 s. A cambio salen más bloques;
+    /// el pipeline los ejecuta en paralelo con `max_concurrency`.
     pub max_input_tokens_per_call: u32,
     /// Tope global de tokens de entrada de toda la revisión.
     pub max_total_input_tokens: u32,
@@ -111,16 +110,20 @@ pub struct ReviewOptions {
     pub include_nits: bool,
     /// Confianza mínima de un comentario (§3.7: 0.4 por defecto).
     pub min_confidence: f32,
+    /// Nº máximo de bloques revisados a la vez. Se acota a 1..=8 para no saturar
+    /// la sesión y la cuota del CLI o del endpoint HTTP.
+    pub max_concurrency: usize,
 }
 
 impl Default for ReviewOptions {
     fn default() -> Self {
         Self {
-            max_input_tokens_per_call: 22_000,
+            max_input_tokens_per_call: 14_000,
             max_total_input_tokens: 400_000,
             max_files: 150,
             include_nits: false,
             min_confidence: 0.4,
+            max_concurrency: 3,
         }
     }
 }
@@ -324,144 +327,90 @@ pub async fn run(
     // (§3.6) es el error que se devuelve al usuario.
     let mut ultimo_error_backend: Option<ReviewError> = None;
 
-    for (i, ch) in chunks.iter().enumerate() {
-        if cancel.is_cancelled() {
-            break;
-        }
-        // Rutas del bloque: cada pieza empieza por la cabecera `### ruta …` del
-        // fichero renumerado al que pertenece.
-        let mut rutas_bloque: Vec<String> = Vec::new();
-        for pieza in &ch.files {
-            if let Some(nf) = numbered.iter().find(|nf| pieza.starts_with(&nf.header)) {
-                if !rutas_bloque.contains(&nf.path) {
-                    rutas_bloque.push(nf.path.clone());
+    // Los bloques se ejecutan con concurrencia acotada. `buffer_unordered`
+    // libera un hueco en cuanto termina cualquiera, mientras que los resultados
+    // se guardan por índice para fusionarlos en el orden determinista de los
+    // bloques, independientemente de cuál haya terminado antes.
+    let concurrencia = ctx.options.max_concurrency.clamp(1, 8);
+    let mut resultados = stream::iter(chunks.into_iter().enumerate())
+        .map(|(indice, bloque)| {
+            revisar_bloque(
+                indice,
+                bloque,
+                &numbered,
+                &prompts,
+                &meta,
+                &system,
+                file_schema.as_ref(),
+                backend,
+                cancel,
+            )
+        })
+        .buffer_unordered(concurrencia);
+    let mut pendientes: BTreeMap<usize, ChunkOutcome> = BTreeMap::new();
+    let mut siguiente = 0usize;
+    let mut fusionados = 0usize;
+    let mut cancelado = false;
+
+    while let Some(resultado) = resultados.next().await {
+        match resultado {
+            Ok(resultado) => {
+                let indice = resultado.indice;
+                pendientes.insert(indice, resultado);
+                while let Some(resultado) = pendientes.remove(&siguiente) {
+                    fusionar_resultado(
+                        resultado,
+                        &mut comentarios,
+                        &mut walkthroughs,
+                        &por_ruta,
+                        &ctx.options,
+                        progress,
+                        fusionados + 1,
+                        total,
+                        &mut tokens_in,
+                        &mut tokens_out,
+                        &mut bloques_fallidos,
+                        &mut truncados,
+                        &mut ultimo_error_backend,
+                    );
+                    fusionados += 1;
+                    siguiente += 1;
                 }
             }
-        }
-
-        let user = prompts.chunk_user(&meta, &ch.files);
-        let raw = match llamar(backend, &user, &system, file_schema.as_ref()).await {
-            Ok(t) => t,
-            Err(ReviewError::Cancelled) => break,
-            // Error fatal (sin proveedor, sin sesión, cuota…): todos los
-            // bloques fallarían igual; el usuario debe arreglar la
-            // configuración, así que se propaga.
-            Err(e) if es_fatal(&e) => return Err(e),
-            // Error no fatal (timeout del CLI, proveedor lento, red, salida
-            // inválida): falla este bloque, no la revisión. Sus rutas quedan
-            // como fallidas y se sigue con el siguiente bloque.
-            Err(e) => {
-                ultimo_error_backend = Some(e);
-                if ch.truncated {
-                    truncados += 1;
-                }
-                for p in &rutas_bloque {
-                    walkthroughs.entry(p.clone()).or_insert_with(|| fallido(p));
-                }
-                bloques_fallidos += 1;
-                progress.files_activity(&rutas_bloque, i + 1, total, true);
-                continue;
+            // Al cancelar se dejan de lanzar bloques nuevos. Los resultados ya
+            // terminados y contiguos se incorporan al informe parcial. Se sigue
+            // consumiendo el stream para no perder una llamada que ya estaba en
+            // vuelo; los bloques aún no iniciados fallan en su comprobación de
+            // cancelación sin llamar al backend.
+            Err(ReviewError::Cancelled) => {
+                cancelado = true;
             }
-        };
-        let (tin, tout) = contar_tokens(&user, &system, &raw, &mut tokens_in, &mut tokens_out);
-        progress.tokens(tin, tout);
-
-        // Parseo con un reintento de reparación (§3.6). Si el reintento falla
-        // con un error no fatal, el bloque queda fallido (como cuando el
-        // parseo sale vacío) y la revisión sigue con el siguiente.
-        let mut revisiones = match parse_file_review(&raw) {
-            Ok(v) => Some(v),
-            Err(e1) => {
-                let reintento = format!("{user}{}", repair_note(&e1.to_string()));
-                match llamar(backend, &reintento, &system, file_schema.as_ref()).await {
-                    Ok(raw2) => {
-                        let (tin, tout) = contar_tokens(
-                            &reintento,
-                            &system,
-                            &raw2,
-                            &mut tokens_in,
-                            &mut tokens_out,
-                        );
-                        progress.tokens(tin, tout);
-                        parse_file_review(&raw2).ok()
-                    }
-                    Err(ReviewError::Cancelled) => break,
-                    Err(e) if es_fatal(&e) => return Err(e),
-                    Err(e) => {
-                        ultimo_error_backend = Some(e);
-                        None
-                    }
-                }
-            }
-        };
-
-        let mut bloque_fallido = revisiones.as_ref().map_or(true, |v| v.is_empty());
-        if bloque_fallido {
-            revisiones = None;
+            // Error fatal (sin proveedor, sin sesión, cuota…): al soltar el
+            // stream se cancelan los bloques en vuelo y no se inicia ninguno más.
+            Err(e) => return Err(e),
         }
-        if ch.truncated {
-            truncados += 1;
-        }
-
-        let comentarios_antes = comentarios.len();
-        if let Some(revisiones) = revisiones {
-            for fr in revisiones {
-                // El fichero debe estar en este bloque (§3.7).
-                if !rutas_bloque.contains(&fr.path) {
-                    continue;
-                }
-                let Some(nf) = por_ruta.get(fr.path.as_str()).copied() else {
-                    continue;
-                };
-                let mut del_fichero: Vec<ReviewComment> = Vec::new();
-                for c in &fr.comments {
-                    let rc = anchor::anchor(&fr.path, nf, c);
-                    // Filtros de §3.7: nits y confianza.
-                    if rc.severity == Severity::Nit && !ctx.options.include_nits {
-                        continue;
-                    }
-                    if rc.confidence < ctx.options.min_confidence {
-                        continue;
-                    }
-                    // Deduplicación por (path, start_line, category) + título similar.
-                    if es_duplicado(&comentarios, &rc) {
-                        continue;
-                    }
-                    del_fichero.push(rc);
-                }
-                let comentarios_count = del_fichero.len() as u32;
-                comentarios.extend(del_fichero);
-                fusionar_walkthrough(
-                    &mut walkthroughs,
-                    FileWalkthrough {
-                        path: fr.path.clone(),
-                        walkthrough: fr.walkthrough.clone(),
-                        change_kind: fr.change_kind,
-                        status: if ch.truncated {
-                            WalkthroughStatus::Partial
-                        } else {
-                            WalkthroughStatus::Ok
-                        },
-                        comments_count: comentarios_count,
-                        omitted_reason: None,
-                    },
-                );
-                bloque_fallido = false;
-            }
-        }
-
-        // Los ficheros del bloque que no trajo el modelo quedan como fallidos.
-        for p in &rutas_bloque {
-            walkthroughs.entry(p.clone()).or_insert_with(|| fallido(p));
-        }
-        if bloque_fallido {
-            bloques_fallidos += 1;
-        }
-        progress.files_activity(&rutas_bloque, i + 1, total, bloque_fallido);
-        progress.partial_comments(&comentarios[comentarios_antes..]);
     }
-
-    let cancelado = cancel.is_cancelled();
+    drop(resultados);
+    while let Some(resultado) = pendientes.remove(&siguiente) {
+        fusionar_resultado(
+            resultado,
+            &mut comentarios,
+            &mut walkthroughs,
+            &por_ruta,
+            &ctx.options,
+            progress,
+            fusionados + 1,
+            total,
+            &mut tokens_in,
+            &mut tokens_out,
+            &mut bloques_fallidos,
+            &mut truncados,
+            &mut ultimo_error_backend,
+        );
+        fusionados += 1;
+        siguiente += 1;
+    }
+    cancelado |= cancel.is_cancelled();
 
     // §3.6: solo si fallan TODOS los bloques se devuelve error. Si el motivo
     // fue un fallo del backend (p. ej. timeout en todos los bloques), se
@@ -612,6 +561,199 @@ pub async fn run(
     })
 }
 
+/// Resultado de un bloque antes de fusionarlo con el resto. Se calcula en
+/// paralelo, pero nunca modifica el informe compartido.
+struct ChunkOutcome {
+    indice: usize,
+    rutas: Vec<String>,
+    truncado: bool,
+    revisiones: Option<Vec<FileReview>>,
+    tokens: Vec<(u32, u32)>,
+    error_backend: Option<ReviewError>,
+}
+
+/// Revisa un bloque y sus posibles reparaciones sin tocar el informe común.
+///
+/// Los errores no fatales se devuelven dentro de [`ChunkOutcome`] para que el
+/// fichero quede como fallido y la revisión siga. Cancelación y errores de
+/// configuración se propagan para detener el resto de bloques.
+#[allow(clippy::too_many_arguments)]
+async fn revisar_bloque(
+    indice: usize,
+    bloque: crate::chunk::Chunk,
+    numbered: &[NumberedFile],
+    prompts: &PromptBuilder,
+    meta: &PrMeta<'_>,
+    system: &str,
+    schema: Option<&serde_json::Value>,
+    backend: &dyn LlmBackend,
+    cancel: &CancellationToken,
+) -> Result<ChunkOutcome, ReviewError> {
+    if cancel.is_cancelled() {
+        return Err(ReviewError::Cancelled);
+    }
+
+    // Rutas del bloque: cada pieza empieza por la cabecera `### ruta …` del
+    // fichero renumerado al que pertenece.
+    let mut rutas: Vec<String> = Vec::new();
+    for pieza in &bloque.files {
+        if let Some(nf) = numbered.iter().find(|nf| pieza.starts_with(&nf.header)) {
+            if !rutas.contains(&nf.path) {
+                rutas.push(nf.path.clone());
+            }
+        }
+    }
+
+    let user = prompts.chunk_user(meta, &bloque.files);
+    let raw = match llamar(backend, &user, system, schema).await {
+        Ok(texto) => texto,
+        Err(ReviewError::Cancelled) => return Err(ReviewError::Cancelled),
+        Err(error) if es_fatal(&error) => return Err(error),
+        // Timeout, proveedor lento, red o salida inválida: falla este bloque,
+        // no toda la revisión.
+        Err(error) => {
+            return Ok(ChunkOutcome {
+                indice,
+                rutas,
+                truncado: bloque.truncated,
+                revisiones: None,
+                tokens: Vec::new(),
+                error_backend: Some(error),
+            });
+        }
+    };
+    let mut tokens = vec![medir_tokens(&user, system, &raw)];
+
+    let mut revisiones = match parse_file_review(&raw) {
+        Ok(revisiones) => Some(revisiones),
+        Err(error) => {
+            let reintento = format!("{user}{}", repair_note(&error.to_string()));
+            match llamar(backend, &reintento, system, schema).await {
+                Ok(raw2) => {
+                    tokens.push(medir_tokens(&reintento, system, &raw2));
+                    parse_file_review(&raw2).ok()
+                }
+                Err(ReviewError::Cancelled) => return Err(ReviewError::Cancelled),
+                Err(error) if es_fatal(&error) => return Err(error),
+                Err(error) => {
+                    return Ok(ChunkOutcome {
+                        indice,
+                        rutas,
+                        truncado: bloque.truncated,
+                        revisiones: None,
+                        tokens,
+                        error_backend: Some(error),
+                    });
+                }
+            }
+        }
+    };
+
+    if revisiones.as_ref().is_some_and(Vec::is_empty) {
+        revisiones = None;
+    }
+    Ok(ChunkOutcome {
+        indice,
+        rutas,
+        truncado: bloque.truncated,
+        revisiones,
+        tokens,
+        error_backend: None,
+    })
+}
+
+/// Fusiona un bloque ya terminado. El llamador lo hace en orden de índice, así
+/// que comentarios, walkthroughs, deduplicación y progreso no dependen del orden
+/// en que terminaron las llamadas concurrentes.
+#[allow(clippy::too_many_arguments)]
+fn fusionar_resultado(
+    resultado: ChunkOutcome,
+    comentarios: &mut Vec<ReviewComment>,
+    walkthroughs: &mut HashMap<String, FileWalkthrough>,
+    por_ruta: &HashMap<&str, &NumberedFile>,
+    opciones: &ReviewOptions,
+    progress: &dyn ReviewProgress,
+    done: usize,
+    total: usize,
+    tokens_in: &mut u64,
+    tokens_out: &mut u64,
+    bloques_fallidos: &mut usize,
+    truncados: &mut u32,
+    ultimo_error_backend: &mut Option<ReviewError>,
+) {
+    if resultado.truncado {
+        *truncados += 1;
+    }
+    for (tin, tout) in &resultado.tokens {
+        *tokens_in += u64::from(*tin);
+        *tokens_out += u64::from(*tout);
+        progress.tokens(*tin, *tout);
+    }
+    if let Some(error) = resultado.error_backend {
+        *ultimo_error_backend = Some(error);
+    }
+
+    let comentarios_antes = comentarios.len();
+    let mut bloque_fallido = true;
+    if let Some(revisiones) = resultado.revisiones {
+        for revision in revisiones {
+            // El fichero debe estar en este bloque (§3.7).
+            if !resultado.rutas.contains(&revision.path) {
+                continue;
+            }
+            let Some(nf) = por_ruta.get(revision.path.as_str()).copied() else {
+                continue;
+            };
+            let mut del_fichero: Vec<ReviewComment> = Vec::new();
+            for comentario in &revision.comments {
+                let revisado = anchor::anchor(&revision.path, nf, comentario);
+                // Filtros de §3.7: nits y confianza.
+                if revisado.severity == Severity::Nit && !opciones.include_nits {
+                    continue;
+                }
+                if revisado.confidence < opciones.min_confidence {
+                    continue;
+                }
+                // Deduplicación por (path, start_line, category) + título similar.
+                if es_duplicado(comentarios, &revisado) || es_duplicado(&del_fichero, &revisado) {
+                    continue;
+                }
+                del_fichero.push(revisado);
+            }
+            let comentarios_count = del_fichero.len() as u32;
+            comentarios.extend(del_fichero);
+            fusionar_walkthrough(
+                walkthroughs,
+                FileWalkthrough {
+                    path: revision.path.clone(),
+                    walkthrough: revision.walkthrough,
+                    change_kind: revision.change_kind,
+                    status: if resultado.truncado {
+                        WalkthroughStatus::Partial
+                    } else {
+                        WalkthroughStatus::Ok
+                    },
+                    comments_count: comentarios_count,
+                    omitted_reason: None,
+                },
+            );
+            bloque_fallido = false;
+        }
+    }
+
+    // Los ficheros del bloque que no trajo el modelo quedan como fallidos.
+    for ruta in &resultado.rutas {
+        walkthroughs
+            .entry(ruta.clone())
+            .or_insert_with(|| fallido(ruta));
+    }
+    if bloque_fallido {
+        *bloques_fallidos += 1;
+    }
+    progress.files_activity(&resultado.rutas, done, total, bloque_fallido);
+    progress.partial_comments(&comentarios[comentarios_antes..]);
+}
+
 /// Una llamada al backend con el system y el user prompt; `Cancelled` del
 /// proveedor se trata como cancelación de la revisión (no como error).
 async fn llamar(
@@ -700,11 +842,17 @@ fn contar_tokens(
     tokens_in: &mut u64,
     tokens_out: &mut u64,
 ) -> (u32, u32) {
-    let tin = (estimate_tokens(user) + estimate_tokens(system)) as u64;
-    let tout = estimate_tokens(salida) as u64;
-    *tokens_in += tin;
-    *tokens_out += tout;
-    (tin as u32, tout as u32)
+    let (tin, tout) = medir_tokens(user, system, salida);
+    *tokens_in += u64::from(tin);
+    *tokens_out += u64::from(tout);
+    (tin, tout)
+}
+
+/// Tokens de una llamada sin acumularlos, para medir bloques en paralelo.
+fn medir_tokens(user: &str, system: &str, salida: &str) -> (u32, u32) {
+    let tin = (estimate_tokens(user) + estimate_tokens(system)) as u32;
+    let tout = estimate_tokens(salida) as u32;
+    (tin, tout)
 }
 
 /// Walkthrough fallido genérico.
@@ -1019,6 +1167,50 @@ mod tests {
         }
     }
 
+    /// Backend con latencia y contador de llamadas simultáneas. La primera
+    /// llamada tarda más para que, al paralelizar, los bloques posteriores
+    /// terminen antes y se pueda comprobar que la fusión sigue siendo ordenada.
+    struct BackendConcurrente {
+        llamadas: AtomicUsize,
+        en_curso: AtomicUsize,
+        maximo: AtomicUsize,
+    }
+
+    impl BackendConcurrente {
+        fn nuevo() -> Self {
+            Self {
+                llamadas: AtomicUsize::new(0),
+                en_curso: AtomicUsize::new(0),
+                maximo: AtomicUsize::new(0),
+            }
+        }
+
+        fn llamadas(&self) -> usize {
+            self.llamadas.load(Ordering::SeqCst)
+        }
+
+        fn maximo(&self) -> usize {
+            self.maximo.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl LlmBackend for BackendConcurrente {
+        async fn complete_raw(&self, req: LlmRequest) -> Result<String, AiError> {
+            let llamada = self.llamadas.fetch_add(1, Ordering::SeqCst);
+            let en_curso = self.en_curso.fetch_add(1, Ordering::SeqCst) + 1;
+            self.maximo.fetch_max(en_curso, Ordering::SeqCst);
+            let espera = if llamada == 0 {
+                std::time::Duration::from_millis(80)
+            } else {
+                std::time::Duration::from_millis(10)
+            };
+            tokio::time::sleep(espera).await;
+            self.en_curso.fetch_sub(1, Ordering::SeqCst);
+            Ok(json_desde_prompt(&req.prompt))
+        }
+    }
+
     /// Backend que falla SIEMPRE con el mismo error del proveedor.
     struct BackendSiempreError {
         error: AiError,
@@ -1119,6 +1311,93 @@ mod tests {
             "los comentarios parciales se reportan"
         );
         assert!(!registro.tokens.lock().expect("tokens").is_empty());
+    }
+
+    #[tokio::test]
+    async fn la_revision_paraleliza_bloques_sin_pasar_el_limite() {
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let ctx = contexto(
+            files,
+            ReviewOptions {
+                max_input_tokens_per_call: 2_000,
+                max_concurrency: 3,
+                ..ReviewOptions::default()
+            },
+        );
+        let cancel = sin_politicas();
+        let backend = BackendConcurrente::nuevo();
+        let registro = Registro::default();
+
+        let informe = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect("informe");
+
+        assert!(backend.llamadas() > 3, "hay varios bloques y la síntesis");
+        assert!(
+            (2..=3).contains(&backend.maximo()),
+            "llamadas simultáneas máximas: {}",
+            backend.maximo()
+        );
+
+        let bloques = registro.bloques.lock().expect("bloques").clone();
+        assert_eq!(bloques.len(), informe.stats.chunks as usize);
+        assert_eq!(
+            bloques.iter().map(|(done, _, _)| *done).collect::<Vec<_>>(),
+            (1..=informe.stats.chunks as usize).collect::<Vec<_>>(),
+            "el progreso termina los bloques en orden estable"
+        );
+        assert!(bloques
+            .iter()
+            .all(|(_, total, _)| *total == informe.stats.chunks as usize));
+        assert_eq!(
+            *registro.parciales.lock().expect("parciales"),
+            informe.comments.len(),
+            "los comentarios parciales coinciden con los validados"
+        );
+        let tokens = registro.tokens.lock().expect("tokens");
+        let tin: u64 = tokens.iter().map(|(input, _)| u64::from(*input)).sum();
+        let tout: u64 = tokens.iter().map(|(_, output)| u64::from(*output)).sum();
+        assert_eq!(
+            (tin, tout),
+            (informe.stats.tokens_in, informe.stats.tokens_out)
+        );
+    }
+
+    #[tokio::test]
+    async fn el_orden_del_informe_no_depende_de_que_bloque_termine_antes() {
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let opciones = |max_concurrency| ReviewOptions {
+            max_input_tokens_per_call: 2_000,
+            max_concurrency,
+            ..ReviewOptions::default()
+        };
+
+        let cancel_uno = sin_politicas();
+        let backend_uno = BackendConcurrente::nuevo();
+        let informe_uno = run(
+            contexto(files.clone(), opciones(1)),
+            &backend_uno,
+            &Registro::default(),
+            &cancel_uno,
+        )
+        .await
+        .expect("informe secuencial");
+
+        let cancel_tres = sin_politicas();
+        let backend_tres = BackendConcurrente::nuevo();
+        let informe_tres = run(
+            contexto(files, opciones(3)),
+            &backend_tres,
+            &Registro::default(),
+            &cancel_tres,
+        )
+        .await
+        .expect("informe concurrente");
+
+        assert!(backend_uno.maximo() == 1);
+        assert!(backend_tres.maximo() > 1);
+        assert_eq!(informe_uno.comments, informe_tres.comments);
+        assert_eq!(informe_uno.files, informe_tres.files);
     }
 
     #[tokio::test]
@@ -1541,7 +1820,13 @@ mod tests {
         // Sin sesión no tiene sentido seguir: todos los bloques fallarían
         // igual. El error se propaga ya en el primer bloque.
         let files: Vec<FilePatch> = (0..3).map(|i| grande(i, 20)).collect();
-        let ctx = contexto(files, ReviewOptions::default());
+        let ctx = contexto(
+            files,
+            ReviewOptions {
+                max_concurrency: 1,
+                ..ReviewOptions::default()
+            },
+        );
         let cancel = sin_politicas();
         let backend = BackendSiempreError::nuevo(AiError::NotLoggedIn {
             provider: ProviderId::Claude,
@@ -1560,6 +1845,35 @@ mod tests {
             backend.llamadas(),
             1,
             "el error fatal se propaga sin probar más bloques"
+        );
+    }
+
+    #[tokio::test]
+    async fn un_error_fatal_concurrente_no_lanza_los_bloques_restantes() {
+        let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
+        let ctx = contexto(
+            files,
+            ReviewOptions {
+                max_input_tokens_per_call: 2_000,
+                max_concurrency: 2,
+                ..ReviewOptions::default()
+            },
+        );
+        let cancel = sin_politicas();
+        let backend = BackendSiempreError::nuevo(AiError::NotLoggedIn {
+            provider: ProviderId::Claude,
+            login_command: "claude login".into(),
+        });
+        let registro = Registro::default();
+
+        let err = run(ctx, &backend, &registro, &cancel)
+            .await
+            .expect_err("error fatal propagado");
+        assert!(matches!(err, ReviewError::BackendError(_)));
+        assert!(
+            backend.llamadas() <= 2,
+            "solo arrancan los bloques que caben en la concurrencia: {}",
+            backend.llamadas()
         );
     }
 
@@ -1620,13 +1934,14 @@ mod tests {
 
     #[test]
     fn el_tope_por_defecto_por_llamada_cabe_en_el_timeout_del_cli() {
-        // El default debe estar en el rango pedido (20 000–25 000): por encima,
-        // un bloque no termina dentro del timeout de 120 s del CLI.
+        // El default debe estar en el rango pedido para el CLI (12 000–14 000):
+        // bloques más pequeños terminan dentro del timeout específico de 180 s.
         let por_defecto = ReviewOptions::default().max_input_tokens_per_call;
         assert!(
-            (20_000..=25_000).contains(&por_defecto),
-            "el default debe estar entre 20 000 y 25 000: {por_defecto}"
+            (12_000..=14_000).contains(&por_defecto),
+            "el default debe estar entre 12 000 y 14 000: {por_defecto}"
         );
+        assert_eq!(ReviewOptions::default().max_concurrency, 3);
         // Y con ese default un contexto grande NO cabe en un solo bloque:
         // más bloques, pero cada uno termina dentro del timeout.
         let files: Vec<FilePatch> = (0..30).map(|i| grande(i, 4_000)).collect();

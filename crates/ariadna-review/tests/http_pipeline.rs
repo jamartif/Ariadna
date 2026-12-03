@@ -2,7 +2,6 @@
 //! servido por un backend LLM falso en memoria. Ninguna prueba llama a un proveedor real.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use ariadna_ai::{
@@ -185,15 +184,13 @@ async fn dos_respuestas_invalidas_dejan_el_bloque_failed() {
             "highlights": []
         }).to_string() } }]
     });
-    let llamadas = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .respond_with(move |request: &wiremock::Request| {
-            let n = llamadas.fetch_add(1, Ordering::SeqCst);
             let prompt = String::from_utf8_lossy(&request.body);
             let cuerpo = if prompt.contains("AriadnaReviewSynthesis") {
                 &sintesis
-            } else if n < 2 {
+            } else if prompt.contains("### src/f00.rs") {
                 &evento
             } else {
                 &valido

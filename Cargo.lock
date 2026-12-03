@@ -164,6 +164,7 @@ dependencies = [
  "ariadna-ai",
  "ariadna-hosting",
  "async-trait",
+ "futures",
  "serde",
  "serde_json",
  "tokio",
