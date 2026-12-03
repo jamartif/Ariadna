@@ -50,6 +50,22 @@ use super::error::{ApiError, ApiResult};
 /// Cambios por ruta: (adiciones, borrados) del diff, para el walkthrough de la UI.
 type Changes = HashMap<String, (Option<u32>, Option<u32>)>;
 
+/// Los CLI lanzan un proceso completo por bloque. Con Codex, ocho procesos a
+/// la vez provocaban fallos parciales en PRs grandes, así que se limitan a dos.
+const CLI_MAX_CONCURRENCY: u8 = 2;
+/// Los backends HTTP sí toleran más paralelismo; el pipeline lo acota a 8.
+const HTTP_MAX_CONCURRENCY: u8 = 8;
+
+/// Concurrencia efectiva de la revisión según el backend y el ajuste del perfil.
+pub(crate) fn review_concurrency(usa_http: bool, configurada: u8) -> usize {
+    let tope = if usa_http {
+        HTTP_MAX_CONCURRENCY
+    } else {
+        CLI_MAX_CONCURRENCY
+    };
+    usize::from(configurada.clamp(1, tope))
+}
+
 impl AppCore {
     /// `ai_review_pull_request`: revisa la PR con la IA configurada y devuelve el informe.
     ///
@@ -186,6 +202,7 @@ impl AppCore {
             options.language.as_deref(),
             &self.inner.settings.snapshot().language,
         );
+        let usa_http = http_endpoint.is_some();
         let (base, backend_label): (Arc<dyn LlmBackend>, String) =
             if let Some(endpoint) = http_endpoint {
                 let label = format!("{}:{}", endpoint.backend.display_name(), endpoint.model);
@@ -242,7 +259,7 @@ impl AppCore {
                 max_input_tokens_per_call: review_settings.max_input_tokens_per_call,
                 max_total_input_tokens: review_settings.max_total_input_tokens,
                 max_files: review_settings.max_files,
-                max_concurrency: usize::from(review_settings.concurrency),
+                max_concurrency: review_concurrency(usa_http, review_settings.concurrency),
                 ..ReviewOptions::default()
             },
         };
@@ -271,15 +288,19 @@ impl AppCore {
                     }
                 }
                 let cancelada = run.token.is_cancelled();
+                let motivo = if cancelada {
+                    "revisión cancelada".to_owned()
+                } else {
+                    report
+                        .partial_reason
+                        .clone()
+                        .unwrap_or_else(|| "algún bloque de ficheros no se pudo revisar".to_owned())
+                };
                 events.finished(
                     !report.partial,
-                    report.partial.then(|| {
-                        ApiError::ai_review_partial(Some(if cancelada {
-                            "revisión cancelada".to_owned()
-                        } else {
-                            "algún bloque de ficheros no se pudo revisar".to_owned()
-                        }))
-                    }),
+                    report
+                        .partial
+                        .then(|| ApiError::ai_review_partial(Some(motivo))),
                 );
                 let changes = changes_de(&detail.files);
                 Ok(proyectar(&report, &changes, false))

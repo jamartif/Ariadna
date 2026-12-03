@@ -280,7 +280,7 @@ La IA **solo propone**: nunca hace commit ni toca el repo. La UI **nunca** lee e
 | Comando | Argumentos | Devuelve |
 |---|---|---|
 | `ai_state` | `tabId` | `AiState { enabled, profile: { name, kind, isolated, rule? }, choice, providers, maxContextBytes, review }` con `ProviderState { id, displayName, availability, version, hint, enabled, consented, loginCommand, sharesLogin, isolated, isolationVerified }`. `review` es la configuración del perfil activo: backend, endpoints, endpoint activo y límites; nunca contiene una clave. |
-| `ai_update_settings` | `patch: { tabId?: string, enabled?: boolean, choice?: string, profile?: "personal" \| "empresa", providerEnabled?: { id, enabled }, binaryPath?: { id, path }, isolated?: boolean, maxContextBytes?: number, review?: ReviewSettings }` | `AiState` (se guarda en `ai-settings.json`, escritura atómica). `review` se guarda en el perfil seleccionado por `profile` (o el activo) y usa `{ backend: "cli" \| "anthropic" \| "openAiCompat", endpoints: [{ id, label, backend, baseUrl, model, requiresApiKey, jsonMode: "schema" \| "object" \| "none", maxOutputTokens }], activeEndpoint, maxInputTokensPerCall, maxTotalInputTokens, maxFiles, concurrency }`. Un `http://` remoto devuelve `AI_ENDPOINT_INVALID`; HTTP solo se acepta en loopback. |
+| `ai_update_settings` | `patch: { tabId?: string, enabled?: boolean, choice?: string, profile?: "personal" \| "empresa", providerEnabled?: { id, enabled }, binaryPath?: { id, path }, isolated?: boolean, maxContextBytes?: number, review?: ReviewSettings }` | `AiState` (se guarda en `ai-settings.json`, escritura atómica). `review` se guarda en el perfil seleccionado por `profile` (o el activo) y usa `{ backend: "cli" \| "anthropic" \| "openAiCompat", endpoints: [{ id, label, backend, baseUrl, model, requiresApiKey, jsonMode: "schema" \| "object" \| "none", maxOutputTokens }], activeEndpoint, maxInputTokensPerCall, maxTotalInputTokens, maxFiles, concurrency }`. Un `http://` remoto devuelve `AI_ENDPOINT_INVALID`; HTTP solo se acepta en loopback. `concurrency` se acota a 8; con CLI el tope efectivo es 2 procesos para no saturar Codex. |
 | `ai_set_api_key` | `{ profile, endpointId, key }` | `boolean`: guarda la clave en el llavero. No la devuelve y no la escribe en ajustes, eventos ni errores. |
 | `ai_set_session_api_key` | `{ profile, endpointId, key }` | `boolean`: guarda la clave solo en memoria para esta ejecución. Si el llavero falla pero hay clave de sesión, se usa esa; si tampoco la hay se devuelve `AI_KEYRING_UNAVAILABLE`. `AI_API_KEY_MISSING` queda reservado para un llavero operativo sin entrada. |
 | `ai_delete_api_key` | `{ profile, endpointId }` | `boolean`: borra la clave del llavero y la copia de sesión de ese perfil/endpoint. |
@@ -432,7 +432,9 @@ Errores propios (además de los del resto de la IA: `AI_DISABLED`, `AI_CONSENT_R
   entrada); no se envía nada al proveedor.
 - `AI_REVIEW_PARTIAL`: **informativo, no aborta** — la revisión quedó incompleta
   (cancelada o con bloques fallidos); viaja en el evento `finished`, no como rechazo de la
-  promesa (que devuelve el informe parcial).
+  promesa (que devuelve el informe parcial). Su `detail` resume cuántos bloques fallaron y
+  por qué (timeout, error de CLI con código de salida, límite de peticiones, respuesta HTTP,
+  JSON inválido), con la salida redactada y truncada.
 - `AI_REVIEW_STALE` está representado por el campo `stale: true` de `ai_review_get` (la UI
   también puede deducirlo comparando `sourceCommit` con el de la PR abierta); no se lanza
   como error para no impedir leer el informe guardado.
