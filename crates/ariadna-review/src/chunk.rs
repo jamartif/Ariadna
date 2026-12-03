@@ -191,6 +191,22 @@ fn truncate_hunk(h: &NumberedHunk, max_tokens: usize) -> (String, bool) {
     for line in h.text.lines() {
         let t = estimate_tokens(line) + 1; // + salto de línea
         if usado + t + marca > max_tokens {
+            // Un hunk puede tener una sola línea enorme (minificado, JSON o un
+            // string generado). Descartarla entera dejaría el bloque sin el
+            // contenido que se pretendía revisar; conservamos el mayor prefijo
+            // UTF-8 que quepa y marcamos el final como truncado.
+            let disponible = max_tokens.saturating_sub(usado + marca);
+            let max_bytes = disponible.saturating_mul(7) / 2;
+            let fin = line
+                .char_indices()
+                .map(|(i, _)| i)
+                .take_while(|i| *i <= max_bytes)
+                .last()
+                .unwrap_or(0);
+            if fin > 0 {
+                text.push_str(&line[..fin]);
+                text.push('\n');
+            }
             truncado = true;
             break;
         }
@@ -199,6 +215,9 @@ fn truncate_hunk(h: &NumberedHunk, max_tokens: usize) -> (String, bool) {
         usado += t;
     }
     if truncado {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
         text.push_str(MARCA_TRUNCADO);
         text.push('\n');
     }
@@ -352,8 +371,35 @@ mod tests {
         assert_eq!(chunks.len(), 1);
         let c = &chunks[0];
         assert!(c.truncated, "el bloque debe marcarse como truncado");
+        assert!(
+            c.files[0].contains("linea-0-0"),
+            "una línea larga conserva su prefijo: {}",
+            c.files[0]
+        );
         assert!(c.files[0].contains("truncado"));
         assert!(c.tokens <= 60, "{} tokens", c.tokens);
+    }
+
+    #[test]
+    fn varias_lineas_enormes_no_colapsan_en_un_bloque_vacio() {
+        let files: Vec<FilePatch> = (0..4)
+            .map(|i| {
+                let patch = format!(
+                    "--- a/src/larga{i}.rs\n+++ b/src/larga{i}.rs\n@@ -1 +1 @@\n-vieja\n+let dato_{i} = \"{}\";\n",
+                    "x".repeat(1_000)
+                );
+                parche(&format!("src/larga{i}.rs"), &patch)
+            })
+            .collect();
+        let chunks = chunk(&files, 300);
+        assert!(chunks.len() > 1, "{}", chunks.len());
+        for chunk in chunks {
+            assert!(chunk.truncated);
+            assert!(
+                chunk.files.iter().any(|file| file.contains("let dato_")),
+                "el bloque no puede quedarse solo con la cabecera"
+            );
+        }
     }
 
     #[test]

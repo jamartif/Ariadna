@@ -612,7 +612,7 @@ async fn el_env_no_se_envia_al_modelo_y_sale_como_hallazgo_critical() {
 #[tokio::test]
 async fn cancelar_a_mitad_deja_informe_parcial_y_no_toca_al_commit() {
     // Líneas grandes: varios bloques; el doble cancela la revisión en la segunda llamada.
-    let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 40_000)).collect();
+    let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 25_000)).collect();
     let s = setup(
         files,
         LlmCfg {

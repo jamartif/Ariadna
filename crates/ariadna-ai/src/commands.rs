@@ -159,6 +159,26 @@ pub fn build_args(provider: ProviderId) -> Vec<OsString> {
     list.into_iter().map(OsString::from).collect()
 }
 
+/// Argumentos del proveedor con el modelo elegido, si hay uno.
+///
+/// Codex exige que `-m <modelo>` vaya **antes** del marcador `-` que le indica
+/// que lea el prompt de stdin. Claude y Copilot no tienen marcador de stdin.
+pub fn args_with_model(provider: ProviderId, model: Option<&str>) -> Vec<OsString> {
+    let mut args = build_args(provider);
+    if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
+        let model_args = model_args(provider, model);
+        let position = if provider == ProviderId::Codex {
+            args.iter()
+                .position(|arg| arg.to_string_lossy() == CODEX_STDIN_MARKER)
+                .unwrap_or(args.len())
+        } else {
+            args.len()
+        };
+        args.splice(position..position, model_args);
+    }
+    args
+}
+
 /// Argumentos para consultar la cuenta activa, solo si el CLI la expone de forma
 /// **verificada**. `None` = «no disponible» (nunca se leen archivos de credenciales).
 pub fn account_args(provider: ProviderId) -> Option<Vec<OsString>> {
@@ -301,6 +321,22 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(codex, ["-m", "gpt-5-codex"]);
+    }
+
+    #[test]
+    fn codex_pone_el_modelo_antes_del_marcador_de_stdin() {
+        let args: Vec<String> = args_with_model(ProviderId::Codex, Some("gpt-5-codex"))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let model = args.iter().position(|arg| arg == "-m").expect("-m");
+        let marker = args
+            .iter()
+            .position(|arg| arg == CODEX_STDIN_MARKER)
+            .expect("marcador stdin");
+        assert!(model < marker, "{args:?}");
+        assert_eq!(args.get(model + 1).map(String::as_str), Some("gpt-5-codex"));
+        assert_eq!(marker + 1, args.len(), "el marcador debe ir al final");
     }
 
     #[test]

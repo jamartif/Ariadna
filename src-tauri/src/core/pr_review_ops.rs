@@ -219,6 +219,7 @@ impl AppCore {
                 (base, format!("cli:{}", provider_id.binary_name()))
             };
 
+        let review_settings = st.profile().review.clone();
         let ctx = ReviewContext {
             pr_id: id,
             source_commit: source_commit.clone(),
@@ -238,6 +239,10 @@ impl AppCore {
             backend_label,
             options: ReviewOptions {
                 include_nits: options.include_nits,
+                max_input_tokens_per_call: review_settings.max_input_tokens_per_call,
+                max_total_input_tokens: review_settings.max_total_input_tokens,
+                max_files: review_settings.max_files,
+                max_concurrency: usize::from(review_settings.concurrency),
                 ..ReviewOptions::default()
             },
         };

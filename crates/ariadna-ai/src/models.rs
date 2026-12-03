@@ -603,7 +603,7 @@ impl Default for ReviewSettings {
             backend: ReviewBackend::Cli,
             endpoints: Vec::new(),
             active_endpoint: None,
-            max_input_tokens_per_call: 60_000,
+            max_input_tokens_per_call: 14_000,
             max_total_input_tokens: 400_000,
             max_files: 150,
             concurrency: 3,

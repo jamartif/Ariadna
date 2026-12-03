@@ -506,7 +506,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     backend: 'cli',
     endpoints: [],
     activeEndpoint: null,
-    maxInputTokensPerCall: 60_000,
+    maxInputTokensPerCall: 14_000,
     maxTotalInputTokens: 400_000,
     maxFiles: 150,
     concurrency: 3

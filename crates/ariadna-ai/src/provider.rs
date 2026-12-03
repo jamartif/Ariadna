@@ -2,8 +2,9 @@
 //!
 //! Garantías de [`CliProvider`]: prompt por stdin (RF-IA1), entorno por lista blanca
 //! (RF-IA3), `cwd` = carpeta vacía dedicada borrada tras cada llamada (RF-IA5), sin TTY,
-//! timeout duro de 120 s con cancelación y tope de salida (RF-IA6). La disponibilidad
-//! se detecta ejecutando `--version` (RF-IA4); nunca se leen credenciales.
+//! timeout duro configurable (120 s general y 180 s para revisiones) con cancelación y tope
+//! de salida (RF-IA6). La disponibilidad se detecta ejecutando `--version` (RF-IA4); nunca
+//! se leen credenciales.
 //! **No se registra el prompt en ningún sitio.**
 
 use std::ffi::OsString;
@@ -15,7 +16,7 @@ use ariadna_process::{CancellationToken, ProcessError, ProcessSpec};
 use async_trait::async_trait;
 
 use crate::commands::{
-    account_args, build_args, command_summary, model_args, prompt_via_stdin, version_args,
+    account_args, args_with_model, command_summary, prompt_via_stdin, version_args,
 };
 use crate::env::{provider_env, EnvOptions};
 use crate::models::{
@@ -212,15 +213,6 @@ impl Drop for CallDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-/// Argumentos fijos del proveedor más los del modelo elegido, si hay uno.
-fn args_with_model(provider: ProviderId, model: Option<&str>) -> Vec<std::ffi::OsString> {
-    let mut args = build_args(provider);
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        args.extend(model_args(provider, m));
-    }
-    args
 }
 
 impl CliProvider {
