@@ -132,7 +132,8 @@ with the session you already have on the machine, and the prompt travels over **
   command fails, Codex only offers its CLI default and **Other…**. **Other…** opens a text
   field with basic validation (letters, digits and `- _ . : /`, 64 characters max, otherwise
   `INVALID_MODEL`). The value is saved in the app settings and used on every call: `--model`
-  for Claude and Copilot, `-m` for Codex. Empty means "the CLI's own default".
+  for Claude and Copilot, `-m` for Codex. Empty means "the CLI's own default". The model can
+  also be chosen or typed directly in the AI activation dialog before confirming.
 
 - **Cloning a repository that needs credentials** never asks for a token you already have:
   if `gh` (GitHub) or `glab` (GitLab) **are installed and signed in**, Ariadna offers that

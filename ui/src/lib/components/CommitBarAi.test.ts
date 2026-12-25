@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AiCommitSuggestion } from '$lib/api/types';
+import type { MockApi } from '$lib/api/mockApi';
 import { installShortcuts, runShortcut } from '$lib/shortcuts/registry';
 import { loadedTab, resetGlobals } from '../../test/helpers';
 import CommitBar from './CommitBar.svelte';
@@ -19,6 +20,17 @@ afterEach(() => {
 const subject = () => screen.getByRole('textbox', { name: 'Asunto' }) as HTMLInputElement;
 const body = () => screen.getByRole('textbox', { name: 'Descripción' }) as HTMLTextAreaElement;
 const aiButton = () => screen.getByRole('button', { name: /Generar con IA/ });
+
+/** Hace que Empresa devuelva Codex sin catálogo de modelos. */
+function clearEmpresaCodexModels(api: MockApi) {
+  const original = api.aiUpdateSettings.bind(api);
+  return vi.spyOn(api, 'aiUpdateSettings').mockImplementation(async (patch) => {
+    const state = await original(patch);
+    return state.profile.kind === 'empresa'
+      ? { ...state, providers: state.providers.map((p) => (p.id === 'codex' ? { ...p, models: [] } : p)) }
+      : state;
+  });
+}
 
 /** Pestaña con la barra montada y el estado de IA ya cargado. */
 async function setup(scenario?: string) {
@@ -216,7 +228,7 @@ describe('CommitBar · generar con IA', () => {
 
     const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
     expect(select).toHaveValue('');
-    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini']);
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', '__other']);
     expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
   });
 
@@ -284,6 +296,148 @@ describe('CommitBar · generar con IA', () => {
     expect(spy.mock.calls[0]?.[0] ?? {}).not.toHaveProperty('model');
   });
 
+  it('con Codex sin modelos conocidos el desplegable ofrece solo el del CLI y «Otro…»', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const original = api.aiState.bind(api);
+    vi.spyOn(api, 'aiState').mockImplementation(async (tabId) => {
+      const state = await original(tabId);
+      return { ...state, providers: state.providers.map((p) => (p.id === 'codex' ? { ...p, models: [] } : p)) };
+    });
+    await tab.ai.loadState();
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', '__other']);
+  });
+
+  it('«Otro…» guarda el modelo recortado con una sola llamada y cierra el diálogo', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), '__other');
+    const input = within(dialog).getByLabelText('Nombre del modelo');
+    await userEvent.type(input, ' o3 ');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({
+      enabled: true,
+      profile: 'personal',
+      choice: 'codex',
+      model: { id: 'codex', model: 'o3' }
+    });
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('o3');
+  });
+
+  it('un modelo escrito con caracteres no válidos no deja activar, avisa y se corrige al editar', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), '__other');
+    const input = within(dialog).getByLabelText('Nombre del modelo');
+    await userEvent.type(input, 'dos palabras');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Nombre no válido');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: /IA para el mensaje de commit/ })).toBeInTheDocument();
+
+    await userEvent.clear(input);
+    await userEvent.type(input, 'o3');
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    expect(input).not.toHaveAttribute('aria-invalid');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('o3');
+  });
+
+  it('con un modelo guardado, «Otro…» lo muestra y vaciarlo guarda null', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    await api.aiUpdateSettings({ model: { id: 'codex', model: 'o3' } });
+    await tab.ai.loadState();
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), '__other');
+    const input = within(dialog).getByLabelText('Nombre del modelo');
+    expect(input).toHaveValue('o3');
+    await userEvent.clear(input);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({ model: { id: 'codex', model: null } });
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBeNull();
+  });
+
+  it('elegir «Otro…» y luego un modelo de la lista oculta el campo y guarda el de la lista', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    await userEvent.selectOptions(select, '__other');
+    expect(within(dialog).getByLabelText('Nombre del modelo')).toBeInTheDocument();
+    await userEvent.selectOptions(select, 'gpt-5.5');
+    expect(within(dialog).queryByLabelText('Nombre del modelo')).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({ model: { id: 'codex', model: 'gpt-5.5' } });
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('gpt-5.5');
+  });
+
+  it('escribir un modelo con «Otro…» y cancelar no guarda nada', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), '__other');
+    await userEvent.type(within(dialog).getByLabelText('Nombre del modelo'), 'o3');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).not.toHaveBeenCalled();
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBeNull();
+  });
+
+  it('con nombre de modelo no válido, «Desactivar IA» desactiva sin incluir model', async () => {
+    const { tab, api } = await setup('ai-not-logged');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    await userEvent.click(await screen.findByRole('button', { name: 'Ajustes de IA' }));
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), '__other');
+    await userEvent.type(within(dialog).getByLabelText('Nombre del modelo'), 'dos palabras');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Desactivar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0] ?? {}).not.toHaveProperty('model');
+    expect(tab.ai.state?.enabled).toBe(false);
+  });
+
   it('el diálogo lista los cuatro modos y se cierra con Escape', async () => {
     await setup('ai-not-logged');
     await userEvent.click(aiButton());
@@ -305,6 +459,167 @@ describe('CommitBar · generar con IA', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Desactivar IA' }));
     await waitFor(() => expect(tab.ai.state?.enabled).toBe(false));
     expect(await screen.findByText('La IA está desactivada')).toBeInTheDocument();
+  });
+
+  it('al cambiar a Empresa se descarta un modelo que ya no está en la lista y se vuelve al guardado', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    await api.aiUpdateSettings({ model: { id: 'codex', model: 'o3' } });
+    await tab.ai.loadState();
+    const spy = clearEmpresaCodexModels(api);
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    await userEvent.selectOptions(select, 'gpt-5.5');
+    const empresa = within(dialog).getByRole('radio', { name: /Empresa/ }) as HTMLInputElement;
+    await userEvent.click(empresa);
+    await waitFor(() => expect(tab.ai.state?.profile.kind).toBe('empresa'));
+    await waitFor(() => expect(empresa).toBeEnabled());
+
+    expect(select).toHaveValue('o3');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy.mock.calls.at(-1)?.[0] ?? {}).not.toHaveProperty('model');
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('o3');
+  });
+
+  it('sin modelo guardado, al cambiar a Empresa el desplegable queda en el del CLI', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = clearEmpresaCodexModels(api);
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    await userEvent.selectOptions(select, 'gpt-5.5');
+    const empresa = within(dialog).getByRole('radio', { name: /Empresa/ }) as HTMLInputElement;
+    await userEvent.click(empresa);
+    await waitFor(() => expect(tab.ai.state?.profile.kind).toBe('empresa'));
+    await waitFor(() => expect(empresa).toBeEnabled());
+
+    expect(select).toHaveValue('');
+    expect(select.selectedIndex).toBe(0);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy.mock.calls.at(-1)?.[0] ?? {}).not.toHaveProperty('model');
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBeNull();
+  });
+
+  it('si el modelo sigue en la lista del perfil nuevo, se conserva y se guarda', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    await userEvent.selectOptions(select, 'gpt-5.5');
+    const empresa = within(dialog).getByRole('radio', { name: /Empresa/ }) as HTMLInputElement;
+    await userEvent.click(empresa);
+    await waitFor(() => expect(tab.ai.state?.profile.kind).toBe('empresa'));
+    await waitFor(() => expect(empresa).toBeEnabled());
+
+    expect(select).toHaveValue('gpt-5.5');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy.mock.calls.at(-1)?.[0]).toMatchObject({ model: { id: 'codex', model: 'gpt-5.5' } });
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('gpt-5.5');
+  });
+
+  it('con la lista vacía en Empresa, «Otro…» conserva el campo y guarda lo escrito', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = clearEmpresaCodexModels(api);
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), '__other');
+    await userEvent.type(within(dialog).getByLabelText('Nombre del modelo'), 'o3');
+    const empresa = within(dialog).getByRole('radio', { name: /Empresa/ }) as HTMLInputElement;
+    await userEvent.click(empresa);
+    await waitFor(() => expect(tab.ai.state?.profile.kind).toBe('empresa'));
+    await waitFor(() => expect(empresa).toBeEnabled());
+
+    expect(within(dialog).getByLabelText('Nombre del modelo')).toHaveValue('o3');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy.mock.calls.at(-1)?.[0]).toMatchObject({ model: { id: 'codex', model: 'o3' } });
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('o3');
+  });
+
+  it('un cambio de perfil pendiente bloquea los radios y no lanza otro hasta terminar', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const original = api.aiUpdateSettings.bind(api);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const spy = vi.spyOn(api, 'aiUpdateSettings').mockImplementation(async (patch) => {
+      if (patch.profile === 'empresa') await gate;
+      const state = await original(patch);
+      return state.profile.kind === 'empresa'
+        ? { ...state, providers: state.providers.map((p) => (p.id === 'codex' ? { ...p, models: [] } : p)) }
+        : state;
+    });
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    await userEvent.selectOptions(select, 'gpt-5.5');
+    const empresa = within(dialog).getByRole('radio', { name: /Empresa/ }) as HTMLInputElement;
+    const personal = within(dialog).getByRole('radio', { name: /Personal/ }) as HTMLInputElement;
+    await userEvent.click(empresa);
+
+    expect(empresa).toBeDisabled();
+    expect(personal).toBeDisabled();
+    expect(dialog).toHaveFocus();
+    expect(empresa).toBeChecked();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(personal);
+    expect(empresa).toBeChecked();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    release();
+    await waitFor(() => expect(tab.ai.state?.profile.kind).toBe('empresa'));
+    await waitFor(() => expect(empresa).toBeEnabled());
+    await waitFor(() => expect(personal).toBeEnabled());
+    expect(empresa).toBeChecked();
+    await waitFor(() => expect(empresa).toHaveFocus());
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', '__other']);
+
+    await userEvent.click(personal);
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    expect(spy.mock.calls[1]?.[0]).toMatchObject({ profile: 'personal' });
+    await waitFor(() => expect(tab.ai.state?.profile.kind).toBe('personal'));
+    await waitFor(() => expect(personal).toBeEnabled());
+    expect(personal).toBeChecked();
+    expect(Array.from(select.options).map((o) => o.value)).toContain('gpt-5.5');
+  });
+
+  it('si el cambio de perfil falla, se restaura el perfil en uso y se conserva el modelo elegido', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const original = api.aiUpdateSettings.bind(api);
+    vi.spyOn(api, 'aiUpdateSettings').mockImplementation(async (patch) => {
+      if (patch.profile === 'empresa') throw new Error('No se pudo cambiar el perfil.');
+      return original(patch);
+    });
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    await userEvent.selectOptions(select, 'gpt-5.5');
+    const empresa = within(dialog).getByRole('radio', { name: /Empresa/ }) as HTMLInputElement;
+    const personal = within(dialog).getByRole('radio', { name: /Personal/ }) as HTMLInputElement;
+    await userEvent.click(empresa);
+    await waitFor(() => expect(personal).toBeEnabled());
+    await waitFor(() => expect(empresa).toBeEnabled());
+
+    expect(personal).toBeChecked();
+    expect(empresa).not.toBeChecked();
+    expect(tab.ai.state?.profile.kind).toBe('personal');
+    expect(select).toHaveValue('gpt-5.5');
   });
 
   it('la propuesta se marca como obsoleta si el repositorio cambió mientras la IA pensaba', async () => {

@@ -72,7 +72,7 @@
   
   Verificación: `cargo test -p ariadna-ai`, `cargo test -p ariadna-app ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`.
 
-- [ ] 1.3 Añadir «Otro…» al diálogo de activación de la IA y ajustar el modelo al cambiar de perfil
+- [x] 1.3 Añadir «Otro…» al diálogo de activación de la IA y ajustar el modelo al cambiar de perfil
   El desplegable de modelo de `ui/src/lib/components/AiConsentDialog.svelte` debe ofrecer «Otro…» para Claude, Codex y Copilot, siempre, haya o no modelos conocidos. Toma como referencia la fila de modelo de `ui/src/lib/components/settings/AiSection.svelte`, pero aquí nada se guarda hasta confirmar el diálogo. Además, la lista de Codex depende ahora del perfil, así que al cambiar de perfil hay que descartar la elección que ya no exista e impedir otro cambio hasta que termine el que está en curso.
   
   1. Validación compartida

@@ -6,6 +6,7 @@
   import type { RuleProblem, SettingsPanel } from '$lib/stores/settingsPanel.svelte';
   import { profileLabel } from '$lib/stores/ai.svelte';
   import { toasts } from '$lib/stores/toasts.svelte';
+  import { MODEL_RE } from '$lib/util/aiModel';
   import Icon from '../Icon.svelte';
 
   let { panel }: { panel: SettingsPanel } = $props();
@@ -49,9 +50,6 @@
   let testStatus = $state<{ ok: boolean; models: string[]; message: string } | null>(null);
   let testModels = $state<string[]>([]);
   const selected = $derived(reviewDraft?.endpoints.find((endpoint) => endpoint.id === selectedEndpoint) ?? reviewDraft?.endpoints[0] ?? null);
-
-  /** Misma regla que el núcleo (`is_valid_model_name`): 1–64, sin espacios ni controles. */
-  const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,63}$/;
 
   /** Límites del contexto de IA, iguales a los del núcleo (`core/ai.rs`). */
   const MIN_CONTEXT_BYTES = 4_000;
