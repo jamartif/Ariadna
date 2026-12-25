@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { t } from '$lib/i18n';
-  import type { AiChoice, AiProfileKind } from '$lib/api/types';
+  import type { AiChoice, AiProfileKind, AiSettingsPatch } from '$lib/api/types';
   import type { AiController } from '$lib/stores/ai.svelte';
   import { toasts } from '$lib/stores/toasts.svelte';
   import { focusTrap } from '$lib/util/focusTrap';
@@ -12,6 +12,7 @@
   // Borrador local: la elección de proveedor no se guarda hasta pulsar el botón principal.
   let profile = $state<AiProfileKind>('personal');
   let choice = $state<AiChoice>('auto');
+  let modelDraft = $state<Record<string, string>>({});
   let saving = $state(false);
   let seeded = false;
 
@@ -41,7 +42,15 @@
   async function save(turnOn: boolean) {
     saving = true;
     try {
-      const ok = await ai.saveSettings({ enabled: turnOn, profile, choice });
+      const patch: AiSettingsPatch = { enabled: turnOn, profile, choice };
+      if (choice !== 'auto') {
+        const p = providers.find((x) => x.id === choice);
+        const draft = modelDraft[choice];
+        if (p && draft !== undefined && draft !== (p.model ?? '')) {
+          patch.model = { id: choice, model: draft === '' ? null : draft };
+        }
+      }
+      const ok = await ai.saveSettings(patch);
       if (ok) {
         toasts.success(t('ai.dialog.saved'));
         onclose();
@@ -129,6 +138,28 @@
                 · {!p.enabled ? t('ai.dialog.disabledByProfile') : p.consented ? t('ai.dialog.consented') : t('ai.dialog.notConsented')}
               </span>
             </label>
+            {#if choice === p.id}
+              <div class="modelrow">
+                <label class="mini">
+                  <span>{t('settings.ai.model')}</span>
+                  <select
+                    class="field"
+                    aria-label={t('settings.ai.modelFor', { name: p.displayName })}
+                    disabled={saving || !p.enabled}
+                    value={modelDraft[p.id] ?? p.model ?? ''}
+                    onchange={(e) => (modelDraft = { ...modelDraft, [p.id]: e.currentTarget.value })}
+                  >
+                    <option value="">{t('settings.ai.modelDefault')}</option>
+                    {#each p.models as m (m)}
+                      <option value={m}>{m}</option>
+                    {/each}
+                    {#if p.model != null && !p.models.includes(p.model)}
+                      <option value={p.model}>{p.model}</option>
+                    {/if}
+                  </select>
+                </label>
+              </div>
+            {/if}
           {/each}
           {#if providers.length === 0}
             <p class="hint">{t('ai.dialog.loading')}</p>
@@ -306,6 +337,19 @@
   .pmeta {
     font-size: var(--text-xs);
     color: var(--text-muted);
+  }
+  .modelrow {
+    padding: 0 var(--space-3) var(--space-2);
+  }
+  .modelrow .mini {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .modelrow .field {
+    width: 100%;
+    min-width: 0;
   }
   .state[data-state='available'] {
     color: var(--success);

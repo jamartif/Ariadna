@@ -206,6 +206,84 @@ describe('CommitBar · generar con IA', () => {
     expect(screen.queryByText('La IA está desactivada')).not.toBeInTheDocument();
   });
 
+  it('en Automático no hay desplegable de modelo; al elegir Codex aparece con sus modelos y sin campo de texto', async () => {
+    await setup('ai-disabled');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    expect(select).toHaveValue('');
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini']);
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it('elegir Codex y un modelo y activar la IA lo guarda en una sola llamada', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), 'gpt-5.5');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(tab.ai.state?.choice).toBe('codex');
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBe('gpt-5.5');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('elegir un modelo y cancelar no guarda nada', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.selectOptions(within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }), 'gpt-5.5');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).not.toHaveBeenCalled();
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBeNull();
+  });
+
+  it('un modelo guardado fuera de la lista aparece en el desplegable y se puede volver al del CLI', async () => {
+    const { tab, api } = await setup('ai-disabled');
+    await api.aiUpdateSettings({ model: { id: 'codex', model: 'o3' } });
+    await tab.ai.loadState();
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    const select = within(dialog).getByRole('combobox', { name: 'Modelo de Codex' }) as HTMLSelectElement;
+    expect(select).toHaveValue('o3');
+    expect(Array.from(select.options).map((o) => o.value)).toContain('o3');
+
+    await userEvent.selectOptions(select, '');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(tab.ai.state?.providers.find((p) => p.id === 'codex')?.model).toBeNull();
+  });
+
+  it('si no se toca el modelo, el parche no incluye la clave model', async () => {
+    const { api } = await setup('ai-disabled');
+    const spy = vi.spyOn(api, 'aiUpdateSettings');
+    await userEvent.click(aiButton());
+    const dialog = await screen.findByRole('dialog', { name: /IA para el mensaje de commit/ });
+
+    await userEvent.click(within(dialog).getByRole('radio', { name: /Codex/ }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Activar IA' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[0] ?? {}).not.toHaveProperty('model');
+  });
+
   it('el diálogo lista los cuatro modos y se cierra con Escape', async () => {
     await setup('ai-not-logged');
     await userEvent.click(aiButton());

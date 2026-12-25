@@ -21,7 +21,7 @@
   
   Verifica con `cargo test -p ariadna-ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`.
 
-- [ ] 1.2 Añadir el desplegable de modelo al diálogo de activación de la IA
+- [x] 1.2 Añadir el desplegable de modelo al diálogo de activación de la IA
   Requiere la tarea anterior (Codex ya tiene lista en `mockApi.ts`).
   
   1. `ui/src/lib/components/AiConsentDialog.svelte`:
