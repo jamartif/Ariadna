@@ -676,17 +676,18 @@ impl ReviewSettings {
 /// Modelos que se ofrecen en el desplegable de cada proveedor.
 ///
 /// **Ninguno de los tres CLI publica una lista de modelos** (comprobado en `claude --help`,
-/// `codex --help` y `copilot --help`: solo aceptan `--model`/`-m` con un nombre). Por eso la
-/// lista es corta y consiste en alias documentados por el propio CLI; el usuario puede
-/// escribir cualquier otro nombre a mano.
+/// `codex --help` y `copilot --help`: solo aceptan `--model`/`-m` con un nombre). Las listas de
+/// Claude y Copilot son alias documentados por el propio CLI; la de Codex es una lista mantenida
+/// a mano por Ariadna, **no verificada con el CLI real** y sin alias publicados en
+/// `codex --help`. El usuario puede escribir cualquier otro nombre a mano.
 pub fn suggested_models(provider: ProviderId) -> &'static [&'static str] {
     match provider {
         // `claude --help`: «Use an alias for the latest model (e.g. 'fable', 'opus', 'sonnet')».
         ProviderId::Claude => &["sonnet", "opus", "haiku", "fable"],
         // `copilot --help`: `--model <model>` admite `auto`.
         ProviderId::Copilot => &["auto"],
-        // `codex --help`: `-m, --model <MODEL>`, sin alias publicados.
-        ProviderId::Codex => &[],
+        // Lista mantenida a mano, NO VERIFICADA con el CLI real; `codex --help` no publica alias.
+        ProviderId::Codex => &["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"],
     }
 }
 
@@ -808,11 +809,19 @@ mod tests {
     }
 
     #[test]
-    fn la_lista_de_modelos_es_la_que_publica_cada_cli() {
+    fn cada_cli_ofrece_modelos_validos() {
         assert!(suggested_models(ProviderId::Claude).contains(&"sonnet"));
         assert!(suggested_models(ProviderId::Copilot).contains(&"auto"));
-        // Codex no publica alias: queda el campo de texto.
-        assert!(suggested_models(ProviderId::Codex).is_empty());
+        for p in ProviderId::AUTO_ORDER {
+            let models = suggested_models(p);
+            assert!(!models.is_empty(), "{p:?} debe ofrecer al menos un modelo");
+            for m in models {
+                assert!(
+                    is_valid_model_name(m),
+                    "el modelo {m} de {p:?} no pasa la validación"
+                );
+            }
+        }
     }
 
     #[test]

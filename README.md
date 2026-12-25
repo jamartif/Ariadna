@@ -127,11 +127,13 @@ with the session you already have on the machine, and the prompt travels over **
 
 - **Model per provider**: Settings › AI lets you pick the model for each provider. None of the
   three CLIs publishes a model list (their `--help` only documents `--model`/`-m`), so the
-  drop-down holds a short list of aliases each CLI documents itself (`sonnet`, `opus`, `haiku`,
-  `fable` for Claude; `auto` for Copilot; none for Codex) plus **Other…**, which opens a text
-  field with basic validation (letters, digits and `- _ . : /`, 64 characters max, otherwise
-  `INVALID_MODEL`). The value is saved in the app settings and used on every call: `--model` for
-  Claude and Copilot, `-m` for Codex. Empty means "the CLI's own default".
+  drop-down holds a short list: aliases each CLI documents itself (`sonnet`, `opus`, `haiku`,
+  `fable` for Claude; `auto` for Copilot) and a hand-maintained list for Codex (`gpt-5.5`,
+  `gpt-5.4`, `gpt-5.4-mini`) that Ariadna keeps itself and is **not verified with the CLI**;
+  **Other…** opens a text field with basic validation (letters, digits and `- _ . : /`, 64
+  characters max, otherwise `INVALID_MODEL`). The value is saved in the app settings and used on
+  every call: `--model` for Claude and Copilot, `-m` for Codex. Empty means "the CLI's own
+  default".
 
 - **Cloning a repository that needs credentials** never asks for a token you already have:
   if `gh` (GitHub) or `glab` (GitLab) **are installed and signed in**, Ariadna offers that

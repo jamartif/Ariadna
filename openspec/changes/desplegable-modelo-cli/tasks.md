@@ -1,6 +1,6 @@
 ## 1. Implementación
 
-- [ ] 1.1 Dar lista de modelos a Codex y dejar el campo de texto de Ajustes solo para «Otro…»
+- [x] 1.1 Dar lista de modelos a Codex y dejar el campo de texto de Ajustes solo para «Otro…»
   Lee AGENTS.md: ejecuta solo los tests afectados.
   
   1. `crates/ariadna-ai/src/models.rs`, función `suggested_models`: la rama `ProviderId::Codex` devuelve `&["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"]`. No cambies las listas de Claude ni de Copilot. Actualiza el comentario de la rama y el de la función: los nombres de Codex son una lista mantenida a mano, NO VERIFICADA con el CLI real y sin alias publicados en `codex --help`.

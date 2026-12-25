@@ -536,10 +536,13 @@
                     {#each p.models as m (m)}
                       <option value={m}>{m}</option>
                     {/each}
+                    {#if p.model != null && !p.models.includes(p.model)}
+                      <option value={p.model}>{p.model}</option>
+                    {/if}
                     <option value="__other">{t('settings.ai.modelOther')}</option>
                   </select>
                 </label>
-                {#if manualModel[p.id] || p.models.length === 0}
+                {#if manualModel[p.id]}
                   <label class="mini">
                     <span>{t('settings.ai.modelName')}</span>
                     <input

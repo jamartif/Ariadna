@@ -355,18 +355,37 @@ describe('Ajustes: IA con perfiles aislados, cuenta e inicio de sesión (alpha.2
       expect(p.model).toBe('sonnet');
     });
 
-    // Codex no publica alias: queda el campo de texto con validación básica.
+    // Codex ofrece una lista corta y el desplegable se usa también para «Otro…».
     const codex = screen.getByText('Codex').closest('.provwrap') as HTMLElement;
+    const codexSel = within(codex).getByLabelText('Modelo de Codex');
+    expect(within(codex).queryByLabelText('Nombre del modelo')).toBeNull();
+    await waitFor(() => expect(codexSel).toBeEnabled());
+    await userEvent.selectOptions(codexSel, 'gpt-5.5');
+    await waitFor(async () => {
+      const st = await api.aiState('tab-ariadna');
+      expect(st.providers.find((x) => x.id === 'codex')!.model).toBe('gpt-5.5');
+    });
+
+    await waitFor(() => expect(codexSel).toBeEnabled());
+    await userEvent.selectOptions(codexSel, '__other');
     const input = within(codex).getByLabelText('Nombre del modelo');
+    expect(input).toHaveValue('gpt-5.5');
+    await userEvent.clear(input);
     await userEvent.type(input, 'o3{Enter}');
     await waitFor(async () => {
       const st = await api.aiState('tab-ariadna');
       expect(st.providers.find((x) => x.id === 'codex')!.model).toBe('o3');
     });
+    await waitFor(() => expect(within(codex).queryByLabelText('Nombre del modelo')).toBeNull());
+    await waitFor(() => expect(codexSel).toHaveValue('o3'));
 
-    await userEvent.clear(input);
-    await userEvent.type(input, 'dos palabras{Enter}');
+    await waitFor(() => expect(codexSel).toBeEnabled());
+    await userEvent.selectOptions(codexSel, '__other');
+    const input2 = within(codex).getByLabelText('Nombre del modelo');
+    await userEvent.clear(input2);
+    await userEvent.type(input2, 'dos palabras{Enter}');
     expect(within(codex).getByRole('alert')).toHaveTextContent('Nombre no válido');
+    expect((await api.aiState('tab-ariadna')).providers.find((x) => x.id === 'codex')!.model).toBe('o3');
   });
 
   it('Empresa aísla la sesión de cada CLI que lo permite y avisa de Copilot, que comparte login', async () => {
