@@ -1,6 +1,6 @@
 ## 1. Implementación
 
-- [ ] 1.1 Consultar los modelos visibles de Codex en `ariadna-ai`
+- [x] 1.1 Consultar los modelos visibles de Codex en `ariadna-ai`
   Añade a la crate `ariadna-ai` la consulta de `codex debug models`. En esta tarea no cambies `suggested_models` ni `src-tauri`.
   
   1. `crates/ariadna-ai/src/commands.rs`

@@ -792,6 +792,78 @@ async fn cuenta_con_cli_ausente_es_no_disponible() {
     assert_eq!(a.state, ariadna_ai::AccountState::Unavailable);
 }
 
+#[tokio::test]
+async fn codex_models_visibles_salen_de_debug_models() {
+    let catalog = serde_json::json!({
+        "models": [
+            {
+                "slug": "gpt-reserve",
+                "display_name": "GPT-Reserve",
+                "visibility": "hide",
+                "model_messages": {"instructions_template": "largo {json}\nlinea"}
+            },
+            {"slug": "gpt-5.5", "display_name": "GPT-5.5", "visibility": "list"},
+            {"slug": "o3", "display_name": "o3", "visibility": "list"}
+        ]
+    })
+    .to_string();
+    let (cfg, fx) = config(ProviderId::Codex, "ok", Some(catalog.as_str()));
+    let p = CliProvider::new(cfg);
+    let dir = std::path::Path::new("/perfiles/empresa/codex");
+    let models = p.visible_models(Some(dir)).await;
+    assert_eq!(models, ["gpt-5.5", "o3"]);
+
+    let d = dumps(&fx);
+    assert_eq!(d.len(), 1);
+    let call = d.last().unwrap();
+    assert_eq!(call["argv"], serde_json::json!(["debug", "models"]));
+    assert_eq!(call["stdin"], "");
+    assert_eq!(call["env"]["CODEX_HOME"], "/perfiles/empresa/codex");
+    assert_eq!(call["cwd_entries"], 0);
+    assert_eq!(std::fs::read_dir(&fx.sandbox).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn codex_models_vacio_si_la_consulta_falla() {
+    for behavior in ["exit:3", "garbage"] {
+        let (p, _fx) = provider(ProviderId::Codex, behavior);
+        assert!(p.visible_models(None).await.is_empty(), "{behavior}");
+    }
+
+    let (mut cfg, _fx) = config(ProviderId::Codex, "sleep", None);
+    cfg.version_timeout = Duration::from_millis(400);
+    let p = CliProvider::new(cfg);
+    let t = Instant::now();
+    assert!(p.visible_models(None).await.is_empty());
+    assert!(t.elapsed() < Duration::from_secs(10));
+
+    let (mut cfg, fx) = config(ProviderId::Codex, "ok", None);
+    cfg.configured_binary = Some(PathBuf::from("/no/existe/codex"));
+    let p = CliProvider::new(cfg);
+    assert!(p.visible_models(None).await.is_empty());
+    assert!(dumps(&fx).is_empty());
+}
+
+#[tokio::test]
+async fn codex_models_lee_respuestas_de_mas_de_un_mib() {
+    let (p, fx) = provider(ProviderId::Codex, "models-big");
+    let models = p.visible_models(None).await;
+    assert_eq!(models, ["gpt-5.5"]);
+    assert_eq!(
+        dumps(&fx).last().unwrap()["argv"],
+        serde_json::json!(["debug", "models"])
+    );
+}
+
+#[tokio::test]
+async fn claude_y_copilot_no_ofrecen_modelos_del_cli() {
+    for id in [ProviderId::Claude, ProviderId::Copilot] {
+        let (p, fx) = provider(id, "ok");
+        assert!(p.visible_models(None).await.is_empty(), "{id:?}");
+        assert!(dumps(&fx).is_empty(), "{id:?}: no debe lanzar el proceso");
+    }
+}
+
 // ---------------------------------------------------------------- pull request
 
 fn pr_input() -> ariadna_ai::prompt::PullRequestInput {

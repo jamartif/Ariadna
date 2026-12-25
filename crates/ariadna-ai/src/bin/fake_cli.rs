@@ -1,8 +1,10 @@
 //! CLI falso que imita a `claude`, `codex` y `copilot` para los tests de integración.
 //!
 //! Modo: variable `FAKE_MODE` (`claude|codex|copilot`) o, si falta, el nombre del ejecutable.
+//! Para `codex debug models` con `ok` (o `models-big`) responde sin leer stdin: `FAKE_REPLY`
+//! o un catálogo por defecto; `models-big` genera una respuesta válida de más de 1 MiB.
 //! Comportamiento: `FAKE_BEHAVIOR` = `ok` (por defecto) | `login` | `quota` | `sleep` |
-//! `garbage` | `empty` | `flood` | `exit:<n>` | `version-fail`.
+//! `garbage` | `empty` | `flood` | `exit:<n>` | `version-fail` | `models-big`.
 //! Respuesta: `FAKE_REPLY` (si no, una por defecto).
 //! Volcado: si `FAKE_DUMP` apunta a un fichero, añade una línea JSON por ejecución con
 //! `argv`, `env`, `stdin`, `cwd` y `cwd_entries`, para que los tests comprueben qué recibió.
@@ -81,6 +83,35 @@ fn main() {
         };
         println!("{body}");
         std::process::exit(if logged { 0 } else { 1 });
+    }
+
+    if mode == "codex"
+        && args == ["debug", "models"]
+        && (behavior == "ok" || behavior == "models-big")
+    {
+        dump(&args, "");
+        if behavior == "models-big" {
+            let extra = "x".repeat(1024 * 1024 + 1024);
+            let body = serde_json::json!({
+                "models": [
+                    {"slug": "gpt-5.5", "visibility": "list", "extra": extra},
+                    {"slug": "gpt-oculto", "visibility": "hide"}
+                ]
+            });
+            println!("{body}");
+        } else {
+            let reply = std::env::var("FAKE_REPLY").unwrap_or_else(|_| {
+                serde_json::json!({
+                    "models": [
+                        {"slug": "gpt-5.5", "visibility": "list"},
+                        {"slug": "gpt-oculto", "visibility": "hide"}
+                    ]
+                })
+                .to_string()
+            });
+            println!("{reply}");
+        }
+        return;
     }
 
     let mut stdin = String::new();
