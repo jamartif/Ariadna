@@ -41,6 +41,22 @@ Al cambiar de perfil en el diálogo de activación, el diálogo SHALL descartar 
 - **WHEN** el usuario elige «Otro…», escribe un nombre y cambia de perfil
 - **THEN** el campo sigue visible con el nombre escrito
 
+### Requirement: Un solo cambio de perfil a la vez en el diálogo
+
+Mientras un cambio de perfil iniciado en el diálogo de activación esté pendiente, el diálogo SHALL impedir elegir otro perfil. Al terminar, con éxito o con error, SHALL permitirlo de nuevo y mostrar marcado el perfil en uso.
+
+#### Scenario: Volver al perfil anterior durante la espera
+
+- **WHEN** el usuario cambia de Personal a Empresa y pulsa Personal antes de que termine el cambio
+- **THEN** Empresa sigue marcado y no se inicia otro cambio
+- **THEN** al terminar el cambio, el diálogo muestra los modelos de Empresa y permite volver a Personal
+
+#### Scenario: El cambio de perfil falla
+
+- **WHEN** el usuario cambia de Personal a Empresa y el cambio falla
+- **THEN** el diálogo vuelve a marcar Personal, con sus modelos y la elección que había
+- **THEN** el usuario puede volver a elegir perfil
+
 ## MODIFIED Requirements
 
 ### Requirement: Desplegable de modelo al activar la IA

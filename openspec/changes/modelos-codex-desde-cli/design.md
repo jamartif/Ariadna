@@ -12,6 +12,9 @@
 10. **«Desactivar IA» nunca queda bloqueado.** Si el nombre escrito no es válido, se desactiva la IA y el modelo guardado no cambia.
 11. **Una sola expresión de validación en la interfaz.** Pasa de `AiSection.svelte` a un módulo pequeño que usan los dos componentes, para que no diverjan.
 12. **Al cambiar de perfil se descartan los borradores que ya no son una opción.** La lista de Codex pasa a depender del perfil. Sin esto, el desplegable quedaría en blanco y al confirmar se enviaría un modelo que el usuario no ve. Se conservan «El del CLI», los modelos que el perfil nuevo también ofrece, el modelo guardado y lo escrito con «Otro…», que sigue a la vista en su campo.
+13. **Un solo cambio de perfil a la vez.** Un estado `switching` deshabilita los radios de perfil hasta que termina `ai.setProfile`. Sin esto, volver al perfil anterior durante la espera no lanzaría otra petición, porque `ai.state` aún lo tiene, y el diálogo quedaría marcando un perfil con la lista del otro.
+14. **Si el cambio falla, se marca de nuevo el perfil en uso.** `ai.setProfile` captura el error y deja `ai.state` como estaba. Si el perfil nuevo siguiera marcado, se vería con la lista del anterior.
+15. **El foco no se pierde al deshabilitar los radios.** El radio pulsado tiene el foco y, al deshabilitarlo, el navegador puede llevarlo fuera del diálogo, donde Escape y la trampa de foco no actúan. El foco pasa al diálogo durante la espera y vuelve al radio marcado si el usuario no lo ha movido.
 
 ## Alternativas descartadas
 
@@ -21,10 +24,12 @@
 - **Leer los archivos internos de Codex.** No es una interfaz del CLI y la petición nombra el comando.
 - **Añadir el borrador como opción extra tras cambiar de perfil.** El desplegable no quedaría en blanco, pero ofrecería un modelo que ese perfil no tiene.
 - **Borrar todos los borradores al cambiar de perfil.** Perdería elecciones que siguen siendo válidas y nombres escritos a mano.
+- **Permitir varios cambios de perfil seguidos.** Exigiría encolar peticiones o descartar respuestas antiguas. Deshabilitar los radios es más simple.
 
 ## Riesgos
 
 - **Valor de los modelos visibles.** La muestra aportada está cortada dentro del primer modelo, que es oculto (`hide`). El valor `list` de los visibles no aparece en ella: procede del conocimiento general de Codex. Si fuera otro, la lista saldría vacía y quedarían «El del CLI» y «Otro…». Conviene comprobarlo con el CLI real antes de publicar.
 - **Comando de depuración.** Su formato puede cambiar entre versiones de Codex. El efecto sería el mismo: lista vacía.
-- **Espera.** Si Codex tarda, el estado de IA tarda con él, hasta 20 s. Afecta también a cada cambio de ajustes, que recalcula el estado. Mientras se espera la respuesta a un cambio de perfil, el diálogo sigue mostrando la lista del perfil anterior; si el usuario confirma en ese intervalo, se guarda el modelo que ve seleccionado.
+- **Espera.** Si Codex tarda, el estado de IA tarda con él, hasta 20 s. Afecta también a cada cambio de ajustes, que recalcula el estado. Mientras se espera la respuesta a un cambio de perfil, los radios de perfil están deshabilitados y el diálogo sigue mostrando la lista del perfil anterior; si el usuario confirma en ese intervalo, se guarda el modelo que ve seleccionado.
+- **Cerrar y reabrir durante un cambio de perfil.** `switching` pertenece al diálogo abierto. Si el usuario lo cierra y lo reabre antes de que llegue la respuesta, el diálogo nuevo parte del perfil anterior y puede acabar con la lista del otro. Volver a cerrarlo y abrirlo lo corrige. Se acepta por ser un caso poco frecuente.
 - **Red.** Codex puede consultar su servicio para actualizar el catálogo. Ariadna no le envía contenido del repositorio en esa llamada.

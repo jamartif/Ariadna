@@ -73,7 +73,7 @@
   Verificación: `cargo test -p ariadna-ai`, `cargo test -p ariadna-app ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`.
 
 - [ ] 1.3 Añadir «Otro…» al diálogo de activación de la IA y ajustar el modelo al cambiar de perfil
-  El desplegable de modelo de `ui/src/lib/components/AiConsentDialog.svelte` debe ofrecer «Otro…» para Claude, Codex y Copilot, siempre, haya o no modelos conocidos. Toma como referencia la fila de modelo de `ui/src/lib/components/settings/AiSection.svelte`, pero aquí nada se guarda hasta confirmar el diálogo. Además, la lista de Codex depende ahora del perfil, así que al cambiar de perfil hay que descartar la elección que ya no exista.
+  El desplegable de modelo de `ui/src/lib/components/AiConsentDialog.svelte` debe ofrecer «Otro…» para Claude, Codex y Copilot, siempre, haya o no modelos conocidos. Toma como referencia la fila de modelo de `ui/src/lib/components/settings/AiSection.svelte`, pero aquí nada se guarda hasta confirmar el diálogo. Además, la lista de Codex depende ahora del perfil, así que al cambiar de perfil hay que descartar la elección que ya no exista e impedir otro cambio hasta que termine el que está en curso.
   
   1. Validación compartida
      - Crea `ui/src/lib/util/aiModel.ts` y mueve ahí `MODEL_RE` desde `AiSection.svelte`, con su comentario, exportada y sin cambiar la expresión. Impórtala en `AiSection.svelte`, que la usa en `saveManualModel` y `reviewProblemText`. No cambies nada más de ese componente.
@@ -91,12 +91,19 @@
      - Se mantiene lo actual: si el modelo no cambia, el parche no lleva la clave `model`; todo se guarda en una sola llamada; un borrador de un CLI que no es el elegido se ignora; cancelar o cerrar no guarda nada.
   
   3. `AiConsentDialog.svelte`: cambio de perfil
-     - Hoy `pickProfile` llama a `ai.setProfile`, que sustituye `ai.state` con los proveedores del perfil nuevo, pero no toca `modelDraft`. Si el borrador no está en la lista nueva, el `select` queda en blanco y al confirmar se envía un modelo que no se ve.
-     - En `pickProfile`, después del `await ai.setProfile(kind)`, recorre los proveedores del `ai.state` ya actualizado y elimina de `modelDraft` (quitando la clave, no poniendo `''`) la entrada de cada proveedor `p` que cumpla todo esto: hay borrador; `manualModel[p.id]` es falso; el borrador no es `''`; no está en `p.models`; y no es igual a `p.model`. Asigna un objeto nuevo a `modelDraft`, como hace el resto del archivo.
+     - Hoy `pickProfile` marca el perfil y llama a `ai.setProfile`, que sustituye `ai.state` con los proveedores del perfil nuevo, pero no toca `modelDraft`. Hay dos problemas:
+       - Si el borrador no está en la lista nueva, el `select` queda en blanco y al confirmar se envía un modelo que no se ve.
+       - Si el usuario pulsa Empresa y vuelve a Personal antes de la respuesta, la guarda `ai.state.profile.kind !== kind` no lanza otra petición; al llegar la respuesta, el diálogo marca Personal con la lista de Empresa.
+     - Estado nuevo `switching` (`$state(false)`). Pon `disabled={switching}` en los dos radios `ai-profile`. No deshabilites nada más: elegir CLI o modelo, confirmar, cancelar y cerrar siguen disponibles durante la espera.
+     - `pickProfile` conserva `profile = kind` y la guarda actual. Si hay que cambiar: mueve el foco al elemento del diálogo (ver abajo), pon `switching = true` y, en un `try`, haz `await ai.setProfile(kind)`, `profile = ai.state.profile.kind` (comprobando que `ai.state` no es nulo) y la limpieza de borradores. En el `finally`, `switching = false`. Si no hay que cambiar, no toques `switching`.
+     - `ai.setProfile` captura los errores y no los relanza: si falla, `ai.state` no cambia y la asignación anterior vuelve a marcar el perfil que sigue en uso. El aviso de error ya lo muestra el controlador.
+     - Limpieza: recorre los proveedores del `ai.state` ya actualizado y elimina de `modelDraft` (quitando la clave, no poniendo `''`) la entrada de cada proveedor `p` que cumpla todo esto: hay borrador; `manualModel[p.id]` es falso; el borrador no es `''`; no está en `p.models`; y no es igual a `p.model`. Asigna un objeto nuevo a `modelDraft`, como hace el resto del archivo.
      - Lee `modelDraft` y `manualModel` después del `await`, no antes: el usuario puede haber elegido algo mientras esperaba.
-     - Hazlo para todos los proveedores, no solo para el elegido en ese momento.
+     - Haz la limpieza para todos los proveedores, no solo para el elegido en ese momento.
      - Al quitar el borrador, el desplegable vuelve a `p.model ?? ''` y `save` no incluye `model`. No muestres ningún aviso.
-     - Si `ai.setProfile` falla, el estado y sus listas no cambian y los borradores válidos se conservan con la misma regla.
+     - Si `ai.setProfile` falla, las listas no cambian y los borradores válidos se conservan con la misma regla.
+     - Foco: el radio pulsado tiene el foco y, al deshabilitarlo, el navegador puede llevarlo fuera del diálogo, donde Escape y `focusTrap` no actúan. Guarda el elemento `role="dialog"` con `bind:this` (ya tiene `tabindex="-1"`) y enfócalo antes de poner `switching = true`. Después de `switching = false`, espera a `tick()` y, solo si el diálogo sigue montado y `document.activeElement` es ese elemento, enfoca el radio `ai-profile` marcado. Si el usuario ya movió el foco, no lo cambies.
+     - En los estilos, haz que `.opt` y su `input` no muestren el cursor de mano mientras el radio está deshabilitado.
   
   4. `ui/src/lib/components/CommitBarAi.test.ts`
      - En el test «en Automático no hay desplegable de modelo…», las opciones pasan a ser `['', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', '__other']`; sigue sin haber campo de texto hasta elegir «Otro…».
@@ -108,11 +115,13 @@
        - Elegir «Otro…» y después un modelo de la lista oculta el campo y guarda el de la lista.
        - Escribir un nombre y cancelar no llama a `aiUpdateSettings`.
        - Con la IA activa (abre el diálogo como en el test «desactivar la IA desde el diálogo…», con el escenario `ai-not-logged`) y un nombre no válido, «Desactivar IA» la desactiva y el parche no lleva `model`.
-     - Tests nuevos de cambio de perfil, con el escenario `ai-disabled`, que parte de Personal. Envuelve `api.aiUpdateSettings`: guarda antes la función original, llámala y, si el estado devuelto tiene `profile.kind === 'empresa'`, devuelve una copia con `models: []` en Codex. Tras pulsar Empresa, espera a que `tab.ai.state?.profile.kind` sea `empresa`.
+     - Tests nuevos de cambio de perfil, con el escenario `ai-disabled`, que parte de Personal. Envuelve `api.aiUpdateSettings`: guarda antes la función original, llámala y, si el estado devuelto tiene `profile.kind === 'empresa'`, devuelve una copia con `models: []` en Codex. Tras pulsar Empresa, espera a que `tab.ai.state?.profile.kind` sea `empresa` y a que los radios de perfil vuelvan a estar habilitados.
        - Con `o3` guardado para Codex (como en el test «un modelo guardado fuera de la lista…»): elige Codex y `gpt-5.5`, y cambia a Empresa. El `select` muestra `o3`. Al pulsar «Activar IA», el último parche no tiene la clave `model` y el modelo guardado sigue siendo `o3`.
        - Sin modelo guardado: igual, pero el `select` muestra `''`. Comprueba también `select.selectedIndex === 0`, porque un `select` en blanco también tiene valor `''`. El último parche no tiene la clave `model`.
        - Con las listas del mock sin alterar, iguales en los dos perfiles: `gpt-5.5` sigue elegido tras cambiar a Empresa y se guarda al confirmar.
        - Con la lista vacía en Empresa: elegir «Otro…», escribir `o3` y cambiar a Empresa conserva el campo con `o3`, y al confirmar se guarda.
+       - Cambio pendiente: haz que la llamada con `profile: 'empresa'` espere a una promesa que controla el test. Elige Codex y `gpt-5.5`, y pulsa Empresa. Los dos radios de perfil están deshabilitados y el foco está en el diálogo. Pulsa Personal: Empresa sigue marcado y solo ha habido una llamada a `aiUpdateSettings`. Libera la promesa: los radios se habilitan, Empresa sigue marcado y tiene el foco, y el desplegable de Codex solo tiene `''` y `__other`. Pulsa Personal: ahora sí hay una segunda llamada, con `profile: 'personal'`; al terminar, Personal está marcado y el desplegable vuelve a ofrecer `gpt-5.5`.
+       - Cambio fallido: la llamada con `profile: 'empresa'` se rechaza. Los radios se habilitan de nuevo, Personal vuelve a estar marcado y `gpt-5.5` sigue elegido.
      - Al buscar el campo, usa la etiqueta «Nombre del modelo» dentro del diálogo.
   
   5. Documentación
