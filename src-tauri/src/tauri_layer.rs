@@ -21,13 +21,13 @@ use crate::core::{
     default_data_dir, locate_git, validate_external_url, AiAccounts, AiAccountsRequest,
     AiCommitOptions, AiCommitReport, AiCommitSuggestion, AiConflictSuggestion, AiContextPreview,
     AiEndpointTest, AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPullRequestOptions,
-    AiPullRequestSuggestion, AiReviewOptions, AiReviewReport, AiSettingsPatch, AiState, AmendDraft,
-    ApiError, ApiSnapshot, AppConfig, AppCore, AppEvent, AppState, AuthOptions, CliStatus,
-    CloneAuthArg, CloneMethod, Closed, CommitResult, ConflictResolution, ContinueResult,
-    CredentialTest, DeviceLoginPoll, DeviceLoginStart, Done, EventSink, GitDetect, GitIdentity,
-    HunkArg, MergeStartResult, MergeState, OpenResult, PrConflictApplied, PrConflictResolution,
-    PrConflicts, Prompter, PushBranchResult, RebaseOutcome, RemoteView, SavedReport, Settings,
-    SettingsView, WebTarget,
+    AiPullRequestSuggestion, AiReviewOptions, AiReviewReport, AiRunSelection, AiSettingsPatch,
+    AiState, AmendDraft, ApiError, ApiSnapshot, AppConfig, AppCore, AppEvent, AppState,
+    AuthOptions, CliStatus, CloneAuthArg, CloneMethod, Closed, CommitResult, ConflictResolution,
+    ContinueResult, CredentialTest, DeviceLoginPoll, DeviceLoginStart, Done, EventSink, GitDetect,
+    GitIdentity, HunkArg, MergeStartResult, MergeState, OpenResult, PrConflictApplied,
+    PrConflictResolution, PrConflicts, Prompter, PushBranchResult, RebaseOutcome, RemoteView,
+    SavedReport, Settings, SettingsView, WebTarget,
 };
 
 use crate::core::{CommentInput, PrAction, PrCheckout, PrDiff, PrSupport};
@@ -673,8 +673,9 @@ async fn ai_commit_report(
     core: State<'_, AppCore>,
     tab_id: String,
     sha: String,
+    selection: Option<AiRunSelection>,
 ) -> Cmd<AiCommitReport> {
-    core.ai_commit_report(&tab_id, sha).await
+    core.ai_commit_report(&tab_id, sha, selection).await
 }
 
 /// Guarda el informe en el repositorio (solo cuando el usuario lo pide).

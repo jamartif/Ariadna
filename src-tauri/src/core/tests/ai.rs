@@ -1496,6 +1496,129 @@ async fn un_nombre_de_modelo_invalido_no_se_guarda() {
     );
 }
 
+// --- Selección de modelo y esfuerzo en el informe de cambios --------------------------------
+
+#[tokio::test]
+async fn el_informe_de_commit_no_aplica_el_tope_de_contexto() {
+    let ai = Ai::new(ok_script).await;
+    let mut contenido = String::from("PRIMERA_LINEA_DEL_DIFF\n");
+    for i in 0..3_000 {
+        contenido.push_str(&format!(
+            "linea de relleno {i} bastante larga para superar de sobra los cien mil bytes\n"
+        ));
+    }
+    contenido.push_str("ULTIMA_LINEA_DEL_DIFF\n");
+    assert!(contenido.len() > 100_000);
+    ai.env.write(&ai.repo, "enorme.txt", contenido.as_bytes());
+    ai.env.git(&ai.repo, &["add", "enorme.txt"]);
+    ai.env.git(&ai.repo, &["commit", "-q", "-m", "enorme"]);
+    let sha = ai.head().trim().to_owned();
+    patch(
+        &ai,
+        AiSettingsPatch {
+            max_context_bytes: Some(4_000),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await;
+
+    let report = ai
+        .env
+        .core
+        .ai_commit_report(&ai.tab, sha, None)
+        .await
+        .unwrap();
+    assert!(!report.truncated);
+    let stdin = ai.stdin();
+    assert!(stdin.contains("PRIMERA_LINEA_DEL_DIFF"), "falta el inicio");
+    assert!(stdin.contains("ULTIMA_LINEA_DEL_DIFF"), "falta el final");
+}
+
+#[tokio::test]
+async fn el_informe_de_commit_usa_la_seleccion_sin_cambiar_ajustes() {
+    let ai = Ai::new(ok_script).await;
+    let sha = ai.head().trim().to_owned();
+    let report = ai
+        .env
+        .core
+        .ai_commit_report(
+            &ai.tab,
+            sha,
+            Some(crate::core::api::AiRunSelection {
+                provider: Some("claude".into()),
+                model: Some("opus".into()),
+                effort: Some(ariadna_ai::ReasoningEffort::High),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.provider, "claude");
+    let args = std::fs::read_to_string(format!("{}.args", ai.dump.display())).unwrap_or_default();
+    for esperado in ["--model", "opus", "--effort", "high"] {
+        assert!(
+            args.lines().any(|a| a == esperado),
+            "falta {esperado} en los argumentos: {args}"
+        );
+    }
+    let state = ai.env.core.ai_state(&ai.tab).await.unwrap();
+    let claude = by_state(&state, "claude");
+    assert!(claude.model.is_none(), "el modelo de Ajustes no cambia");
+}
+
+#[tokio::test]
+async fn el_informe_de_commit_sin_modelo_en_la_seleccion_usa_el_del_cli() {
+    let ai = Ai::new(ok_script).await;
+    patch(
+        &ai,
+        AiSettingsPatch {
+            model: Some(crate::core::api::ModelPatch {
+                id: "claude".into(),
+                model: Some("sonnet".into()),
+            }),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await;
+    let sha = ai.head().trim().to_owned();
+    ai.env
+        .core
+        .ai_commit_report(
+            &ai.tab,
+            sha,
+            Some(crate::core::api::AiRunSelection {
+                provider: Some("claude".into()),
+                model: None,
+                effort: None,
+            }),
+        )
+        .await
+        .unwrap();
+    let args = std::fs::read_to_string(format!("{}.args", ai.dump.display())).unwrap_or_default();
+    assert!(!args.contains("--model"), "argumentos: {args}");
+}
+
+#[tokio::test]
+async fn un_modelo_invalido_en_la_seleccion_del_informe_no_ejecuta_el_cli() {
+    let ai = Ai::new(ok_script).await;
+    let sha = ai.head().trim().to_owned();
+    let e = ai
+        .env
+        .core
+        .ai_commit_report(
+            &ai.tab,
+            sha,
+            Some(crate::core::api::AiRunSelection {
+                provider: Some("claude".into()),
+                model: Some("--malo".into()),
+                effort: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "INVALID_MODEL", "{e:?}");
+    assert!(!ai.dump.exists(), "el CLI no debe ejecutarse");
+}
+
 #[tokio::test]
 async fn el_informe_solo_se_escribe_en_el_repo_cuando_lo_pides() {
     let ai = Ai::new(ok_script).await;

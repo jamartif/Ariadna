@@ -24,7 +24,7 @@ use std::sync::Arc;
 use ariadna_ai::prompt::is_sensitive_path;
 use ariadna_ai::{
     AiError, AnthropicBackend, CallContext, CliBackend, EndpointConfig, HttpEndpoint, LlmBackend,
-    LlmRequest, OpenAiCompatBackend, ProviderId, ReviewBackend, ReviewSettings,
+    LlmRequest, OpenAiCompatBackend, ProviderId, ReasoningEffort, ReviewBackend, ReviewSettings,
 };
 use ariadna_git::GitPath;
 use ariadna_hosting::{FilePatch, MergeStatus, ThreadAnchor};
@@ -35,7 +35,7 @@ use ariadna_review::{Category, ChangeKind, CheckVerdictStatus, IntentMatch, Risk
 use ariadna_review::{ReviewComment, ReviewContext, ReviewError, ReviewOptions, ReviewReport};
 use async_trait::async_trait;
 
-use super::ai::{AiService, Consent, Plan, Purpose, Run, SLOT_REVIEW};
+use super::ai::{validate_model_name, AiService, Consent, Plan, Purpose, Run, SLOT_REVIEW};
 use super::api::{
     AiPreviewFile, AiReviewBuild, AiReviewCategory, AiReviewChangeKind, AiReviewCheckVerdict,
     AiReviewComment, AiReviewEvent, AiReviewEventKind, AiReviewFileWalkthrough,
@@ -118,7 +118,30 @@ impl AppCore {
     ) -> ApiResult<AiReviewReport> {
         let svc = self.ai();
         let rule = self.rule_for_tab(tab_id);
-        let mut st = svc.snapshot_with(rule.as_ref());
+        let backend_es_cli =
+            svc.snapshot_with(rule.as_ref()).profile().review.backend == ReviewBackend::Cli;
+        let sel_cli = if backend_es_cli {
+            options.selection.as_ref()
+        } else {
+            None
+        };
+        let mut st = svc.snapshot_for_run(rule.as_ref(), sel_cli)?;
+        let effort = options.selection.as_ref().and_then(|sel| sel.effort);
+
+        // El endpoint HTTP activo se valida antes de descargar la PR. El modelo elegido para
+        // esta ejecución solo cambia la copia local del endpoint; la clave de consentimiento
+        // (id + URL) no cambia.
+        let mut http_endpoint = selected_http_endpoint(&st.profile().review)?;
+        let model = options
+            .selection
+            .as_ref()
+            .and_then(|sel| sel.model.as_deref())
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if let (Some(endpoint), Some(model)) = (http_endpoint.as_mut(), model) {
+            validate_model_name(model)?;
+            endpoint.model = model.to_owned();
+        }
 
         // Contexto de la PR: solo proveedores que aportan lo que la revisión necesita.
         let c = self.pr_ctx(tab_id).await?;
@@ -158,7 +181,6 @@ impl AppCore {
         // Consentimiento por perfil y proveedor, con el texto propio de la revisión. Los
         // endpoints HTTP tienen su propia clave por perfil y no pasan por el plan del CLI.
         let (files, excluded, context_bytes) = consent_preview(&patches);
-        let http_endpoint = selected_http_endpoint(&st.profile().review)?;
         if let Some(endpoint) = http_endpoint.as_ref() {
             self.ai_ask_review_consent(
                 endpoint,
@@ -172,7 +194,7 @@ impl AppCore {
                 run,
             )
             .await?;
-            st = svc.snapshot_with(rule.as_ref());
+            st = svc.snapshot_for_run(rule.as_ref(), None)?;
         } else {
             if let Plan::NeedConsent(provider) = svc.plan(&st)? {
                 self.ai_ask_consent(
@@ -187,7 +209,7 @@ impl AppCore {
                     run,
                 )
                 .await?;
-                st = svc.snapshot_with(rule.as_ref());
+                st = svc.snapshot_for_run(rule.as_ref(), sel_cli)?;
             }
         }
         if run.token.is_cancelled() {
@@ -207,7 +229,9 @@ impl AppCore {
             if let Some(endpoint) = http_endpoint {
                 let label = format!("{}:{}", endpoint.backend.display_name(), endpoint.model);
                 let secrets = self.review_secret_store();
-                let config = EndpointConfig::new(endpoint.clone()).with_cancel(run.token.clone());
+                let config = EndpointConfig::new(endpoint.clone())
+                    .with_cancel(run.token.clone())
+                    .with_effort(effort);
                 let backend: Arc<dyn LlmBackend> = match endpoint.backend {
                     ReviewBackend::Anthropic => Arc::new(AnthropicBackend::new(
                         config,
@@ -231,7 +255,14 @@ impl AppCore {
                     )
                 })?;
                 let base = self.review_backend().unwrap_or_else(|| {
-                    Arc::new(self.review_cli_backend(svc, &st, provider_id, run, &source_commit))
+                    Arc::new(self.review_cli_backend(
+                        svc,
+                        &st,
+                        provider_id,
+                        run,
+                        &source_commit,
+                        effort,
+                    ))
                 });
                 (base, format!("cli:{}", provider_id.binary_name()))
             };
@@ -256,8 +287,7 @@ impl AppCore {
             backend_label,
             options: ReviewOptions {
                 include_nits: options.include_nits,
-                max_input_tokens_per_call: review_settings.max_input_tokens_per_call,
-                max_total_input_tokens: review_settings.max_total_input_tokens,
+                max_total_input_tokens: u32::MAX,
                 max_files: review_settings.max_files,
                 max_concurrency: review_concurrency(usa_http, review_settings.concurrency),
                 ..ReviewOptions::default()
@@ -350,8 +380,9 @@ impl AppCore {
         id: ProviderId,
         run: &Run,
         source_commit: &str,
+        effort: Option<ReasoningEffort>,
     ) -> CliBackend {
-        let provider = svc.provider(id, st);
+        let provider = svc.provider_with(id, st, effort);
         let profile = svc.call_profile(st);
         let mut ctx = CallContext::new(source_commit.to_owned()).with_cancel(run.token.clone());
         ctx.config_dir = profile.config_dirs.get(&id).cloned();

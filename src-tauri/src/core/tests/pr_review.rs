@@ -547,6 +547,102 @@ async fn doce_ficheros_producen_informe_con_resumen_y_comentarios_anclados() {
         .is_empty());
 }
 
+/// Una PR de 70 ficheros grandes no choca con el tope total de tokens y manda todo el diff.
+#[tokio::test]
+async fn una_pr_grande_no_tiene_tope_total_de_tokens() {
+    let files: Vec<FilePatch> = (0..70).map(|i| grande(i, 30_000)).collect();
+    let s = setup(files, LlmCfg::default()).await;
+
+    let report = s
+        .env
+        .core
+        .ai_review_pull_request(&s.tab, 5, None)
+        .await
+        .expect("la revisión no debe fallar por tamaño");
+    assert!(
+        report.stats.input_tokens > 400_000,
+        "tokens de entrada: {}",
+        report.stats.input_tokens
+    );
+}
+
+/// Un modelo no válido en la selección falla antes de descargar la PR o llamar al modelo.
+#[tokio::test]
+async fn un_modelo_invalido_en_la_seleccion_falla_sin_llamar_al_llm() {
+    let files = vec![grande(0, 20)];
+    let s = setup(files, LlmCfg::default()).await;
+    let error = s
+        .env
+        .core
+        .ai_review_pull_request(
+            &s.tab,
+            5,
+            Some(crate::core::api::AiReviewOptions {
+                selection: Some(crate::core::api::AiRunSelection {
+                    provider: Some("codex".into()),
+                    model: Some("--malo".into()),
+                    effort: None,
+                }),
+                ..crate::core::api::AiReviewOptions::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "INVALID_MODEL", "{error:?}");
+    assert_eq!(s.llm.llamadas.load(Ordering::Relaxed), 0);
+    assert!(
+        !s.host
+            .calls()
+            .iter()
+            .any(|c| c == "detail" || c.starts_with("diff")),
+        "no se debe descargar la PR: {:?}",
+        s.host.calls()
+    );
+}
+
+/// Lo mismo en el camino HTTP: el modelo de la selección se valida antes de descargar.
+#[tokio::test]
+async fn un_modelo_invalido_en_http_falla_sin_llamar_al_llm() {
+    let files = vec![grande(0, 20)];
+    let s = setup(files, LlmCfg::default()).await;
+    s.env
+        .core
+        .ai_update_settings(crate::core::api::AiSettingsPatch {
+            profile: Some("empresa".into()),
+            review: Some(http_review_settings()),
+            ..crate::core::api::AiSettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    let error = s
+        .env
+        .core
+        .ai_review_pull_request(
+            &s.tab,
+            5,
+            Some(crate::core::api::AiReviewOptions {
+                selection: Some(crate::core::api::AiRunSelection {
+                    provider: None,
+                    model: Some("--malo".into()),
+                    effort: None,
+                }),
+                ..crate::core::api::AiReviewOptions::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "INVALID_MODEL", "{error:?}");
+    assert_eq!(s.llm.llamadas.load(Ordering::Relaxed), 0);
+    assert!(
+        !s.host
+            .calls()
+            .iter()
+            .any(|c| c == "detail" || c.starts_with("diff")),
+        "no se debe descargar la PR: {:?}",
+        s.host.calls()
+    );
+}
+
 /// Un comentario con línea fuera del diff sale sin ancla (comentario de fichero).
 #[tokio::test]
 async fn un_comentario_con_linea_fuera_del_diff_sale_sin_ancla() {

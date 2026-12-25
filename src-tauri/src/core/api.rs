@@ -410,6 +410,15 @@ pub struct AiReviewSuggestion {
     pub language: Option<String>,
 }
 
+/// Selección opcional de proveedor, modelo y esfuerzo para una ejecución concreta.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiRunSelection {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<ariadna_ai::ReasoningEffort>,
+}
+
 /// Opciones de `ai_review_pull_request`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -422,6 +431,8 @@ pub struct AiReviewOptions {
     pub language: Option<String>,
     /// Instrucciones del equipo (`.ariadna/review.md` de la rama destino), si las hay.
     pub custom_instructions: Option<String>,
+    /// Proveedor, modelo y esfuerzo para esta ejecución; `None` = los ajustes guardados.
+    pub selection: Option<AiRunSelection>,
 }
 
 impl Default for AiReviewOptions {
@@ -431,6 +442,7 @@ impl Default for AiReviewOptions {
             min_severity: AiReviewSeverity::Minor,
             language: None,
             custom_instructions: None,
+            selection: None,
         }
     }
 }

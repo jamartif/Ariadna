@@ -19,7 +19,7 @@
   
   Verifica con `cargo test -p ariadna-ai`.
 
-- [ ] 1.2 Aplicar la selección y quitar los topes en el núcleo
+- [x] 1.2 Aplicar la selección y quitar los topes en el núcleo
   Objetivo: `ai_commit_report` y `ai_review_pull_request` aceptan una selección opcional de modelo y esfuerzo para esa ejecución, y dejan de aplicar topes de contexto y de tokens totales.
   
   1. `src-tauri/src/core/api.rs`: añade `AiRunSelection { provider: Option<String>, model: Option<String>, effort: Option<ariadna_ai::ReasoningEffort> }` (derive Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize; serde camelCase y `default`). Añade `pub selection: Option<AiRunSelection>` a `AiReviewOptions` y `None` en su `Default`. Reexporta el tipo en `core/mod.rs` junto a los demás.
