@@ -21,6 +21,26 @@ Los modelos conocidos de Codex SHALL ser los que `codex debug models` marque com
 - **WHEN** el perfil en uso tiene su propio directorio de configuración de Codex
 - **THEN** la lista se obtiene ejecutando el comando con ese directorio
 
+### Requirement: Cambio de perfil con un modelo sin guardar
+
+Al cambiar de perfil en el diálogo de activación, el diálogo SHALL descartar el modelo elegido de la lista y aún sin guardar si no está entre los modelos conocidos del perfil nuevo ni es el modelo guardado. El desplegable SHALL mostrar entonces el modelo guardado o, si no hay, «El del CLI (por defecto)». La elección de «El del CLI (por defecto)» y el nombre escrito con «Otro…» SHALL conservarse.
+
+#### Scenario: El perfil nuevo no ofrece el modelo elegido
+
+- **WHEN** el usuario elige un modelo de la lista de Codex y cambia a un perfil cuya lista no lo incluye o está vacía
+- **THEN** el desplegable muestra seleccionado el modelo guardado o, si no hay, «El del CLI (por defecto)»
+- **THEN** al confirmar, el modelo guardado no cambia
+
+#### Scenario: El perfil nuevo también ofrece el modelo elegido
+
+- **WHEN** el usuario elige un modelo de la lista y cambia a un perfil cuya lista también lo incluye
+- **THEN** el modelo elegido sigue seleccionado y se guarda al confirmar
+
+#### Scenario: Nombre escrito a mano
+
+- **WHEN** el usuario elige «Otro…», escribe un nombre y cambia de perfil
+- **THEN** el campo sigue visible con el nombre escrito
+
 ## MODIFIED Requirements
 
 ### Requirement: Desplegable de modelo al activar la IA

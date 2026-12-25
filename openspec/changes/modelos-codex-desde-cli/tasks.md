@@ -44,7 +44,7 @@
      - En el test `cada_cli_ofrece_modelos_validos`, exige al menos un modelo solo para Claude y Copilot, y comprueba que la lista fija de Codex está vacía.
   
   2. `src-tauri/src/core/ai.rs`
-     - `compose_state` recibe un parámetro más, `codex_models: &[String]`. Para Codex, `models` es esa lista; para Claude y Copilot sigue siendo `suggested_models`. Ajusta todos sus llamadores, incluidos los tests.
+     - `compose_state` recibe un parámetro más, `codex_models: &[String]`. Para Codex, `models` es esa lista; para Claude y Copilot sigue siendo `suggested_models`. Ajusta todos sus llamadores.
      - En `ai_state_now`, tras obtener `st` con `snapshot_with(rule)`, calcula el directorio con `ensure_config_dir(&st, st.active_profile, ProviderId::Codex)` y crea el proveedor con `provider(ProviderId::Codex, &st)`. Ejecuta `ai_availability(&st)` y `visible_models(dir.as_deref())` en paralelo con `tokio::join!`.
      - No metas la consulta en `ai_availability`: también la usa `get_cli_status` en `src-tauri/src/core/settings.rs`, que no necesita modelos.
      - Un fallo de la consulta no cambia `availability`, `hint` ni el resultado de `ai_state` o `ai_update_settings`.
@@ -72,15 +72,15 @@
   
   Verificación: `cargo test -p ariadna-ai`, `cargo test -p ariadna-app ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`.
 
-- [ ] 1.3 Añadir «Otro…» al diálogo de activación de la IA
-  El desplegable de modelo de `ui/src/lib/components/AiConsentDialog.svelte` debe ofrecer «Otro…» para Claude, Codex y Copilot, siempre, haya o no modelos conocidos. Toma como referencia la fila de modelo de `ui/src/lib/components/settings/AiSection.svelte`, pero aquí nada se guarda hasta confirmar el diálogo.
+- [ ] 1.3 Añadir «Otro…» al diálogo de activación de la IA y ajustar el modelo al cambiar de perfil
+  El desplegable de modelo de `ui/src/lib/components/AiConsentDialog.svelte` debe ofrecer «Otro…» para Claude, Codex y Copilot, siempre, haya o no modelos conocidos. Toma como referencia la fila de modelo de `ui/src/lib/components/settings/AiSection.svelte`, pero aquí nada se guarda hasta confirmar el diálogo. Además, la lista de Codex depende ahora del perfil, así que al cambiar de perfil hay que descartar la elección que ya no exista.
   
   1. Validación compartida
      - Crea `ui/src/lib/util/aiModel.ts` y mueve ahí `MODEL_RE` desde `AiSection.svelte`, con su comentario, exportada y sin cambiar la expresión. Impórtala en `AiSection.svelte`, que la usa en `saveManualModel` y `reviewProblemText`. No cambies nada más de ese componente.
   
-  2. `AiConsentDialog.svelte`
+  2. `AiConsentDialog.svelte`: «Otro…»
      - Estado nuevo: `manualModel` (`Record<string, boolean>`) y un error de modelo por proveedor (`Record<string, string | null>`). Sigue usando `modelDraft` para el texto.
-     - Última opción del desplegable: `<option value="__other">{t('settings.ai.modelOther')}</option>`. El valor del `select` es `__other` si `manualModel[p.id]`; si no, `modelDraft[p.id] ?? p.model ?? ''`, como ahora.
+     - Última opción del desplegable: `<option value="__other">{t('settings.ai.modelOther')}</option>`. El valor del `select` es `__other` si `manualModel[p.id]`; si no, `modelDraft[p.id] ?? p.model ?? ''`. El punto 3 garantiza que ese valor siempre tenga una opción.
      - Al elegir `__other`: `manualModel[p.id] = true` y `modelDraft[p.id]` toma `modelDraft[p.id] ?? p.model ?? ''`. Nunca guardes `__other` en `modelDraft`.
      - Al elegir otra opción: `manualModel[p.id] = false`, `modelDraft[p.id]` toma el valor elegido y se borra el error.
      - Si `manualModel[p.id]`, muestra debajo un `<label class="mini">` con `t('settings.ai.modelName')` y un `<input class="field" type="text" maxlength={64}>` con `placeholder={t('settings.ai.modelPlaceholder')}`, `disabled={saving || !p.enabled}` y `aria-invalid` cuando haya error. `oninput` actualiza `modelDraft` y borra el error. Enter no necesita comportamiento propio.
@@ -90,9 +90,17 @@
      - Si el texto no está vacío y no cumple `MODEL_RE`: con `turnOn === true`, muestra el error, no llames a `saveSettings`, no dejes `saving` activo y mantén el diálogo abierto; con `turnOn === false` («Desactivar IA»), guarda el resto sin incluir `model`.
      - Se mantiene lo actual: si el modelo no cambia, el parche no lleva la clave `model`; todo se guarda en una sola llamada; un borrador de un CLI que no es el elegido se ignora; cancelar o cerrar no guarda nada.
   
-  3. `ui/src/lib/components/CommitBarAi.test.ts`
+  3. `AiConsentDialog.svelte`: cambio de perfil
+     - Hoy `pickProfile` llama a `ai.setProfile`, que sustituye `ai.state` con los proveedores del perfil nuevo, pero no toca `modelDraft`. Si el borrador no está en la lista nueva, el `select` queda en blanco y al confirmar se envía un modelo que no se ve.
+     - En `pickProfile`, después del `await ai.setProfile(kind)`, recorre los proveedores del `ai.state` ya actualizado y elimina de `modelDraft` (quitando la clave, no poniendo `''`) la entrada de cada proveedor `p` que cumpla todo esto: hay borrador; `manualModel[p.id]` es falso; el borrador no es `''`; no está en `p.models`; y no es igual a `p.model`. Asigna un objeto nuevo a `modelDraft`, como hace el resto del archivo.
+     - Lee `modelDraft` y `manualModel` después del `await`, no antes: el usuario puede haber elegido algo mientras esperaba.
+     - Hazlo para todos los proveedores, no solo para el elegido en ese momento.
+     - Al quitar el borrador, el desplegable vuelve a `p.model ?? ''` y `save` no incluye `model`. No muestres ningún aviso.
+     - Si `ai.setProfile` falla, el estado y sus listas no cambian y los borradores válidos se conservan con la misma regla.
+  
+  4. `ui/src/lib/components/CommitBarAi.test.ts`
      - En el test «en Automático no hay desplegable de modelo…», las opciones pasan a ser `['', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', '__other']`; sigue sin haber campo de texto hasta elegir «Otro…».
-     - Tests nuevos:
+     - Tests nuevos de «Otro…»:
        - Con `models: []` en Codex y sin modelo guardado, las opciones son exactamente `''` y `__other`. Envuelve `api.aiState` y vuelve a cargar el estado, o ajusta `tab.ai.state`, antes de abrir el diálogo.
        - Elegir «Otro…», escribir ` o3 ` y pulsar «Activar IA» guarda `o3` con una sola llamada a `aiUpdateSettings` y cierra el diálogo.
        - Escribir `dos palabras` y pulsar «Activar IA» muestra «Nombre no válido», no llama a `aiUpdateSettings` y deja el diálogo abierto. Al corregir el texto desaparece el error y se puede guardar.
@@ -100,9 +108,14 @@
        - Elegir «Otro…» y después un modelo de la lista oculta el campo y guarda el de la lista.
        - Escribir un nombre y cancelar no llama a `aiUpdateSettings`.
        - Con la IA activa (abre el diálogo como en el test «desactivar la IA desde el diálogo…», con el escenario `ai-not-logged`) y un nombre no válido, «Desactivar IA» la desactiva y el parche no lleva `model`.
+     - Tests nuevos de cambio de perfil, con el escenario `ai-disabled`, que parte de Personal. Envuelve `api.aiUpdateSettings`: guarda antes la función original, llámala y, si el estado devuelto tiene `profile.kind === 'empresa'`, devuelve una copia con `models: []` en Codex. Tras pulsar Empresa, espera a que `tab.ai.state?.profile.kind` sea `empresa`.
+       - Con `o3` guardado para Codex (como en el test «un modelo guardado fuera de la lista…»): elige Codex y `gpt-5.5`, y cambia a Empresa. El `select` muestra `o3`. Al pulsar «Activar IA», el último parche no tiene la clave `model` y el modelo guardado sigue siendo `o3`.
+       - Sin modelo guardado: igual, pero el `select` muestra `''`. Comprueba también `select.selectedIndex === 0`, porque un `select` en blanco también tiene valor `''`. El último parche no tiene la clave `model`.
+       - Con las listas del mock sin alterar, iguales en los dos perfiles: `gpt-5.5` sigue elegido tras cambiar a Empresa y se guarda al confirmar.
+       - Con la lista vacía en Empresa: elegir «Otro…», escribir `o3` y cambiar a Empresa conserva el campo con `o3`, y al confirmar se guarda.
      - Al buscar el campo, usa la etiqueta «Nombre del modelo» dentro del diálogo.
   
-  4. Documentación
+  5. Documentación
      - `CHANGELOG.md`, sección «Sin publicar»: en la entrada del desplegable del diálogo de activación, añade que «Otro…» permite escribir el modelo.
      - `README.md`, punto «Model per provider»: indica que el modelo también se puede elegir o escribir en el diálogo de activación.
   

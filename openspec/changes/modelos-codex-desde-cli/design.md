@@ -10,6 +10,7 @@
 8. **En el diálogo, lo escrito es un borrador.** Ajustes guarda al salir del campo; el diálogo guarda solo al confirmar, como el resto de sus opciones. Un nombre no válido impide confirmar y muestra el error. Un campo vacío equivale a «El del CLI», igual que en Ajustes.
 9. **«Desactivar IA» nunca queda bloqueado.** Si el nombre escrito no es válido, se desactiva la IA y el modelo guardado no cambia.
 10. **Una sola expresión de validación en la interfaz.** Pasa de `AiSection.svelte` a un módulo pequeño que usan los dos componentes, para que no diverjan.
+11. **Al cambiar de perfil se descartan los borradores que ya no son una opción.** La lista de Codex pasa a depender del perfil. Sin esto, el desplegable quedaría en blanco y al confirmar se enviaría un modelo que el usuario no ve. Se conservan «El del CLI», los modelos que el perfil nuevo también ofrece, el modelo guardado y lo escrito con «Otro…», que sigue a la vista en su campo.
 
 ## Alternativas descartadas
 
@@ -17,9 +18,11 @@
 - **Mostrar «Otro…» en el diálogo solo cuando falla el comando.** Exigiría distinguir el fallo en el IPC y daría un diálogo distinto de Ajustes.
 - **Guardar el catálogo en una caché de Ariadna.** Obligaría a invalidarla al cambiar de cuenta, perfil o binario. Se puede añadir si la espera molesta.
 - **Leer los archivos internos de Codex.** No es una interfaz del CLI y la petición nombra el comando.
+- **Añadir el borrador como opción extra tras cambiar de perfil.** El desplegable no quedaría en blanco, pero ofrecería un modelo que ese perfil no tiene.
+- **Borrar todos los borradores al cambiar de perfil.** Perdería elecciones que siguen siendo válidas y nombres escritos a mano.
 
 ## Riesgos
 
 - **Formato sin verificar en este repositorio.** No hay ninguna captura de `codex debug models` y aquí no se pueden ejecutar comandos. El formato `{"models":[{"slug","visibility"}]}` procede del conocimiento general de Codex. Es un comando de depuración y puede cambiar entre versiones. Si no coincide, el usuario verá la lista vacía. Hay que probarlo con el CLI real antes de publicar.
-- **Espera.** Si Codex tarda, el estado de IA tarda con él, hasta 20 s. Afecta también a cada cambio de ajustes, que recalcula el estado.
+- **Espera.** Si Codex tarda, el estado de IA tarda con él, hasta 20 s. Afecta también a cada cambio de ajustes, que recalcula el estado. Mientras se espera la respuesta a un cambio de perfil, el diálogo sigue mostrando la lista del perfil anterior; si el usuario confirma en ese intervalo, se guarda el modelo que ve seleccionado.
 - **Red.** Codex puede consultar su servicio para actualizar el catálogo. Ariadna no le envía contenido del repositorio en esa llamada.
