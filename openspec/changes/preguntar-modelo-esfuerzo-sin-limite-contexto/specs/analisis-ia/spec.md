@@ -25,6 +25,11 @@ La aplicación SHALL preguntar el modelo y el esfuerzo antes de cada informe de 
 - **WHEN** el usuario reintenta un análisis fallido o vuelve a revisar una pull request con un informe obsoleto
 - **THEN** se vuelven a preguntar el modelo y el esfuerzo
 
+#### Scenario: Reintentar una revisión parcial
+
+- **WHEN** una revisión termina incompleta, con un informe parcial del commit actual, y el usuario pulsa «Reintentar»
+- **THEN** se vuelven a preguntar el modelo y el esfuerzo, aunque el informe no esté obsoleto
+
 #### Scenario: Cancelar la pregunta
 
 - **WHEN** el usuario cancela la pregunta
@@ -37,7 +42,7 @@ La aplicación SHALL preguntar el modelo y el esfuerzo antes de cada informe de 
 
 ### Requirement: Informe guardado antes de preguntar
 
-Al pulsar el botón de revisión de una pull request, la aplicación SHALL comprobar si hay un informe guardado antes de preguntar modelo y esfuerzo. MUST NOT preguntar si el informe corresponde al commit actual de la pull request, ni mientras no se sepa si existe.
+Al pulsar el botón de revisión de una pull request, la aplicación SHALL comprobar si hay un informe guardado antes de preguntar modelo y esfuerzo. MUST NOT preguntar si el informe corresponde al commit actual de la pull request, ni mientras no se sepa si existe. Si la comprobación falla, MUST NOT repetirla por su cuenta mientras siga abierta la misma pull request.
 
 #### Scenario: Informe vigente
 
@@ -60,6 +65,12 @@ Al pulsar el botón de revisión de una pull request, la aplicación SHALL compr
 - **WHEN** no se puede comprobar si hay un informe guardado
 - **THEN** se muestra el error con la opción de reintentar
 - **THEN** no se preguntan modelo ni esfuerzo
+
+#### Scenario: Sin reintentos automáticos de la carga
+
+- **WHEN** falla la carga del informe guardado y «Revisión IA» sigue abierta
+- **THEN** no se vuelve a pedir el informe hasta que el usuario pulsa «Reintentar» o el botón de revisión
+- **THEN** si el usuario cierra el aviso de error, no reaparece solo
 
 ### Requirement: La elección se aplica solo a esa ejecución
 
