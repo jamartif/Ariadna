@@ -1,6 +1,6 @@
 ## Why
 
-La lista de modelos de Codex está escrita a mano en `suggested_models` (`crates/ariadna-ai/src/models.rs`): `gpt-5.5`, `gpt-5.4` y `gpt-5.4-mini`. El propio proyecto la documenta como no verificada con el CLI. Puede ofrecer modelos que la cuenta no tiene y omitir otros nuevos. Codex puede dar su catálogo con `codex debug models`.
+La lista de modelos de Codex está escrita a mano en `suggested_models` (`crates/ariadna-ai/src/models.rs`): `gpt-5.5`, `gpt-5.4` y `gpt-5.4-mini`. Puede ofrecer modelos que la cuenta no tiene y omitir otros nuevos. Codex da su catálogo con `codex debug models`, que indica en cada modelo si es visible.
 
 Si ese comando falla, el usuario debe poder escribir el nombre del modelo. Hoy eso solo es posible en Ajustes, no en el diálogo de activación de la IA.
 
@@ -11,7 +11,7 @@ Hoy `compose_state` (`src-tauri/src/core/ai.rs`) copia la lista fija de `suggest
 - Al calcular el estado de IA, Ariadna ejecuta `codex debug models` con el binario y el directorio de configuración del perfil en uso, y ofrece solo los modelos visibles, en el orden del CLI.
 - Desaparece la lista fija de Codex. No queda como respaldo.
 - Si el comando falla, tarda demasiado, devuelve algo irreconocible o Codex no está instalado, la lista queda vacía. Ajustes y el diálogo muestran entonces «El del CLI (por defecto)» y «Otro…», sin mensaje de error.
-- El diálogo de activación añade «Otro…» al desplegable de los tres CLI, igual que Ajustes. Al elegirlo aparece un campo para escribir el nombre, que se valida y se guarda al confirmar el diálogo.
+- El diálogo de activación añade «Otro…» al desplegable de los tres CLI, siempre, igual que Ajustes. Al elegirlo aparece un campo para escribir el nombre, que se valida y se guarda al confirmar el diálogo.
 - Como la lista pasa a depender del perfil, al cambiar de perfil en el diálogo se descarta el modelo elegido de la lista y sin guardar que el perfil nuevo no ofrezca. El desplegable vuelve al modelo guardado. Un nombre escrito con «Otro…» se conserva.
 - Se corrige el texto de ayuda de Ajustes, que afirma que ningún CLI publica su lista de modelos.
 

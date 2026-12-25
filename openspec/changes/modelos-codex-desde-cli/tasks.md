@@ -11,14 +11,14 @@
   
   2. `crates/ariadna-ai/src/parse.rs`
      - `pub fn parse_codex_models(stdout: &str) -> Vec<String>`. Usa `find_json_object` para localizar un objeto cuyo campo `models` sea un array.
-     - Formato esperado: `{"models":[{"slug":"gpt-x","visibility":"list", ...}]}`. Ignora los campos extra.
-     - Conserva solo las entradas con `visibility` exactamente igual a `"list"` y `slug` de texto que pase `is_valid_model_name`. Guarda el `slug` recortado.
+     - Formato real (abreviado): `{"models":[{"slug":"gpt-reserve","display_name":"GPT-Reserve","supported_reasoning_levels":[{"effort":"low","description":"…"}],"visibility":"hide","priority":1,"upgrade":null,"model_messages":{"instructions_template":"texto muy largo\n…"}}]}`. Ignora todos los campos salvo `slug` y `visibility`.
+     - Conserva solo las entradas con `visibility` exactamente igual a `"list"` y `slug` de texto que pase `is_valid_model_name`. Guarda el `slug` recortado, no `display_name`.
      - Mantén el orden y elimina duplicados conservando el primero: la UI usa el nombre como clave de un `#each` y un duplicado la rompería.
      - Una entrada mal formada se descarta sin afectar al resto. Si no hay JSON reconocible, devuelve un vector vacío.
-     - Tests: mezcla de `list`, `hide` y `none`; entrada sin `visibility`; entrada sin `slug`; `slug` con espacios interiores o que empieza por `-`; duplicados; orden conservado; aviso de texto antes del JSON; texto que no es JSON; cadena vacía; `models` que no es un array.
+     - Tests: un catálogo con los campos del ejemplo real (con llaves y saltos de línea dentro de `instructions_template`), `gpt-reserve` oculto y otro modelo `list`, que devuelve solo el segundo; mezcla de `list`, `hide` y `none`; entrada sin `visibility`; entrada sin `slug`; `slug` con espacios interiores o que empieza por `-`; duplicados; orden conservado; aviso de texto antes del JSON; texto que no es JSON; cadena vacía; `models` que no es un array.
   
   3. `crates/ariadna-ai/src/provider.rs`
-     - Constante `MODELS_MAX_OUTPUT: usize = 8 * 1024 * 1024`, con un comentario: el catálogo puede incluir las instrucciones base de cada modelo y superar el tope general.
+     - Constante `MODELS_MAX_OUTPUT: usize = 8 * 1024 * 1024`, con un comentario: el catálogo incluye las instrucciones completas de cada modelo y puede superar el tope general.
      - Método propio de `CliProvider` (no del trait `AiProvider`): `pub async fn visible_models(&self, config_dir: Option<&Path>) -> Vec<String>`.
      - Sigue el patrón de `account`: argumentos con `models_args` (si es `None`, devuelve vacío sin lanzar nada), `resolve`, `CallDir::create`, `CallContext` con `config_dir`, `spec`, tiempo máximo `version_timeout` y sin stdin. Aplica `.max_output_bytes(MODELS_MAX_OUTPUT)` al `ProcessSpec`.
      - Devuelve vacío ante cualquier error, `timed_out`, `cancelled`, `truncated` o código de salida distinto de 0. En otro caso, `parse_codex_models(&out.stdout_lossy())`. No registres la salida.
@@ -67,7 +67,7 @@
   5. Documentación
      - `README.md`, punto «Model per provider»: Codex ofrece los modelos visibles de `codex debug models`; si falla, quedan el valor por defecto del CLI y «Other…». Quita la lista fija de Codex y la frase que dice que ningún CLI publica modelos.
      - `CHANGELOG.md`, sección «Sin publicar»: corrige la entrada del desplegable de Codex, que cita la lista fija, para describir el comportamiento nuevo.
-     - `docs/ia-codex.md`: añade el comando, el criterio `visibility == "list"`, el uso de `CODEX_HOME` y el comportamiento si falla. En «Qué falta por comprobar», anota que el formato de `codex debug models` no se ha verificado con el CLI real. Si tienes `codex` instalado, ejecuta el comando y anota la versión y el resultado; si no, no lo des por verificado.
+     - `docs/ia-codex.md`: añade el comando, el formato (`models[].slug` y `models[].visibility`), el criterio `visibility == "list"`, el uso de `CODEX_HOME` y el comportamiento si falla. El formato y el valor `hide` proceden de una salida real aportada por el usuario, sin versión de Codex conocida. En «Qué falta por comprobar», anota que el valor `list` de los modelos visibles no se ha visto en esa muestra, que estaba cortada. Si tienes `codex` instalado, ejecuta el comando y anota la versión y el resultado; si no, no lo des por verificado.
      - `docs/ipc.md`: en `ai_state`, añade `model` y `models` a `ProviderState` y explica de dónde salen los de Codex; en los argumentos por proveedor, añade `debug models`.
   
   Verificación: `cargo test -p ariadna-ai`, `cargo test -p ariadna-app ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`.
