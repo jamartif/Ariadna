@@ -81,7 +81,7 @@
   
   Verifica con `cargo test -p ariadna-ai`, `cargo test -p ariadna-review`, `cargo test -p ariadna-app` y, desde `ui/`, `npm run check` y `npx vitest run src/lib/components/PrAiReviewPanel.test.ts --pool=forks`.
 
-- [ ] 1.4 Preguntar modelo y esfuerzo en la interfaz
+- [x] 1.4 Preguntar modelo y esfuerzo en la interfaz
   Objetivo: el informe de commit y la revisión de PR preguntan modelo y esfuerzo antes de empezar. Si una PR ya tiene un informe guardado y vigente, se muestra sin preguntar. Lee `AGENTS.md`: en iteración, ejecuta solo los tests afectados.
   
   1. Contrato:

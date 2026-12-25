@@ -1,63 +1,71 @@
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadedTab, resetGlobals } from '../../test/helpers';
 import CommitReportDialog from './CommitReportDialog.svelte';
-import Toasts from './Toasts.svelte';
 
 beforeEach(resetGlobals);
 afterEach(() => {
+  cleanup();
   resetGlobals();
   vi.restoreAllMocks();
 });
 
+async function setup(opts: Parameters<typeof loadedTab>[1] = {}) {
+  const ctx = await loadedTab('tab-ariadna', { confirm: () => true, ...opts });
+  const onclose = vi.fn();
+  // El commit tiene que existir en el repo del mock: se toma el primero del historial.
+  const page = await ctx.api.logPage('tab-ariadna', 0, 1, null, null, 'all');
+  const commit = page[0]!;
+  const report = vi.spyOn(ctx.api, 'aiCommitReport');
+  render(CommitReportDialog, { props: { tab: ctx.tab, commit, onclose } });
+  return { ...ctx, commit, report, onclose };
+}
 
-/**
- * El aviso de «contexto demasiado grande» tiene que apuntar al ajuste real («Tamaño de contexto»,
- * en Ajustes › IA) y ofrecer reintentar con más contexto sin cerrar el diálogo. Antes no existía ni
- * el ajuste ni el reintento: el aviso mandaba a Ajustes, donde no había nada.
- */
-describe('CommitReportDialog · contexto demasiado grande', () => {
-  async function setup() {
-    const ctx = await loadedTab('tab-ariadna', { scenario: 'ai-too-large', confirm: () => true });
-    const onclose = vi.fn();
-    // El commit tiene que existir en el repo del mock: se toma el primero del historial.
-    const page = await ctx.api.logPage('tab-ariadna', 0, 1, null, null, 'all');
-    const real = page[0]!;
-    render(CommitReportDialog, { props: { tab: ctx.tab, commit: real, onclose } });
-    render(Toasts);
-    await new Promise((r) => setTimeout(r, 80));
-    return { ...ctx, onclose };
-  }
-
-  it('nombra el ajuste y ofrece reintentar con más contexto', async () => {
-    const { tab } = await setup();
-
-    const hint = await screen.findByTestId('report-context-hint');
-    expect(hint.textContent).toContain('Ajustes › IA');
-    expect(hint.textContent).toContain('Tamaño de contexto');
-    expect(hint.textContent).toContain('100');
-
-    const retry = await screen.findByTestId('report-more-context');
-    expect(retry.textContent).toContain('Reintentar con');
-    expect(tab.api).toBeTruthy();
+describe('CommitReportDialog · modelo y esfuerzo', () => {
+  it('al abrir pregunta modelo y esfuerzo sin lanzar el informe', async () => {
+    const { report } = await setup();
+    expect(await screen.findByTestId('ai-run-options')).toBeInTheDocument();
+    expect(await screen.findByTestId('ai-run-start')).toBeInTheDocument();
+    expect(report).not.toHaveBeenCalled();
   });
 
-  it('sube el tope en los ajustes y reintenta sin cerrar el diálogo', async () => {
-    const { tab, onclose } = await setup();
-    const patch = vi.spyOn(tab.api, 'aiUpdateSettings');
-    const report = vi.spyOn(tab.api, 'aiCommitReport');
+  it('envía el proveedor, el modelo y el esfuerzo elegidos', async () => {
+    const { report, commit } = await setup();
+    const model = await screen.findByTestId('ai-run-model');
+    await userEvent.selectOptions(model, 'opus');
+    await userEvent.selectOptions(screen.getByTestId('ai-run-effort'), 'high');
+    await userEvent.click(screen.getByTestId('ai-run-start'));
+    await waitFor(() =>
+      expect(report).toHaveBeenCalledWith('tab-ariadna', commit.sha, {
+        provider: 'claude',
+        model: 'opus',
+        effort: 'high'
+      })
+    );
+    expect(await screen.findByTestId('report-body')).toBeInTheDocument();
+  });
 
-    const retry = await screen.findByTestId('report-more-context');
-    await userEvent.click(retry);
+  it('un modelo no válido en «Otro…» desactiva el inicio', async () => {
+    await setup();
+    const model = await screen.findByTestId('ai-run-model');
+    await userEvent.selectOptions(model, '__other');
+    const name = await screen.findByTestId('ai-run-model-name');
+    await userEvent.type(name, 'modelo no válido');
+    await waitFor(() => expect(screen.getByTestId('ai-run-start')).toBeDisabled());
+    expect(screen.getByRole('alert')).toHaveTextContent('Nombre no válido');
+  });
 
-    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 30));
-    // 100 000 → 200 000: se dobla el tope actual, que es el mínimo útil.
-    expect(patch.mock.calls[0]![0]).toMatchObject({ maxContextBytes: 200_000 });
-    // Y se vuelve a pedir el informe sin cerrar el diálogo.
-    // El espía se instala después del montaje: 1 llamada = ya se volvió a pedir el informe.
-    await waitFor(() => expect(report.mock.calls.length).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+  it('tras un error, «Reintentar» vuelve a preguntar', async () => {
+    const { report, onclose } = await setup({ scenario: 'ai-quota' });
+    await userEvent.click(await screen.findByTestId('ai-run-start'));
+    const dialog = screen.getByTestId('report-dialog');
+    await within(dialog).findByRole('alert');
+    expect(report).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Reintentar' }));
+    expect(await screen.findByTestId('ai-run-options')).toBeInTheDocument();
+    expect(await screen.findByTestId('ai-run-start')).toBeInTheDocument();
     expect(onclose).not.toHaveBeenCalled();
   });
 });

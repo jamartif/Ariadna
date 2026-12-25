@@ -122,7 +122,7 @@ describe('contrato: IA, clonado y credenciales (sin fixtures de Rust todavía)',
     expect(check(aiCommitSuggestion, sug)).toEqual([]);
     // Informe de cambios de un commit real del mock (misma forma que devuelve Rust).
     const first = (await api.logPage('tab-ariadna', 0, 1, null))[0]!;
-    expect(check(aiCommitReport, await api.aiCommitReport('tab-ariadna', first.sha))).toEqual([]);
+    expect(check(aiCommitReport, await api.aiCommitReport('tab-ariadna', first.sha, null))).toEqual([]);
     expect(check(credentialTest, await api.testCredential('https://github.com/o/r.git'))).toEqual([]);
     // Métodos de acceso: estado del CLI y del OAuth, sin tokens.
     expect(check(authOptions, await api.cloneAuthOptions('https://github.com/o/r.git'))).toEqual([]);

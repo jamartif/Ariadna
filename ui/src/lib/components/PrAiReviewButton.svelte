@@ -37,8 +37,8 @@
 
   function go() {
     if (!d) return;
-    if (!r || review.stale) void review.start(d.id, d.sourceCommit);
     pr.setView('aiReview');
+    void review.openOrAsk(pr);
   }
 </script>
 

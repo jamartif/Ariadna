@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { AiCommitReport, Commit } from '$lib/api/types';
+  import type { AiCommitReport, AiRunSelection, Commit } from '$lib/api/types';
   import { toApiError } from '$lib/api/types';
   import { t } from '$lib/i18n';
   import type { TabState } from '$lib/stores/tab.svelte';
   import { toasts } from '$lib/stores/toasts.svelte';
   import { focusTrap } from '$lib/util/focusTrap';
+  import AiRunOptions from './AiRunOptions.svelte';
   import Icon from './Icon.svelte';
   import MarkdownView from './MarkdownView.svelte';
 
@@ -17,64 +18,29 @@
 
   let report = $state<AiCommitReport | null>(null);
   let error = $state<string | null>(null);
-  let busy = $state(true);
+  let asking = $state(true);
+  let busy = $state(false);
   let saving = $state(false);
   let fileName = $state('');
   let savedTo = $state<string | null>(null);
-  /**
-   * Tope de contexto con el que se intentó el informe cuando falló por tamaño. Si tiene valor, el
-   * aviso muestra el ajuste concreto («Tamaño de contexto», en Ajustes › IA) y ofrece reintentar con
-   * más sin salir del diálogo.
-   */
-  let contextLimit = $state(0);
 
-  /** Tope máximo aceptado por el núcleo (ver `MAX_CONTEXT_BYTES` en `core/ai.rs`). */
-  const MAX_CONTEXT_BYTES = 4_000_000;
-
-  const nextLimit = $derived(Math.min(MAX_CONTEXT_BYTES, Math.max(200_000, contextLimit * 2)));
-
-  void start();
-
-  function formatBytes(bytes: number): string {
-    return bytes >= 1_000_000
-      ? `${(bytes / 1_000_000).toLocaleString('es-ES', { maximumFractionDigits: 1 })} MB`
-      : `${Math.round(bytes / 1000).toLocaleString('es-ES')} kB`;
-  }
-
-  async function start(): Promise<void> {
+  async function start(selection: AiRunSelection | null): Promise<void> {
+    asking = false;
     busy = true;
     error = null;
     try {
-      report = await tab.api.aiCommitReport(tab.id, commit.sha);
+      report = await tab.api.aiCommitReport(tab.id, commit.sha, selection);
       fileName = `${commit.sha.slice(0, 7)}-informe.md`;
-      contextLimit = 0;
     } catch (e) {
-      const api = toApiError(e);
-      error = api.message;
-      // El tope viene en el detalle como «bytes/max»; sirve para decir cuál es el ajuste actual.
-      const parsed = api.code === 'AI_CONTEXT_TOO_LARGE' ? Number(api.detail?.split('/')[1]) : NaN;
-      contextLimit = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-      if (api.code === 'AI_CONTEXT_TOO_LARGE' && contextLimit === 0) {
-        contextLimit = 100_000;
-      }
+      error = toApiError(e).message;
     } finally {
       busy = false;
     }
   }
 
-  /**
-   * Sube el ajuste «Tamaño de contexto» (Ajustes › IA) y vuelve a pedir el informe, sin cerrar el
-   * diálogo. El ajuste queda guardado: el siguiente informe ya usa el tope nuevo.
-   */
-  async function retryWithMoreContext(): Promise<void> {
-    const target = nextLimit;
-    try {
-      await tab.api.aiUpdateSettings({ tabId: tab.id, maxContextBytes: target });
-      contextLimit = target;
-      await start();
-    } catch (e) {
-      toasts.error(e instanceof Error ? e.message : String(e), e);
-    }
+  function retry(): void {
+    error = null;
+    asking = true;
   }
 
   async function save(): Promise<void> {
@@ -145,31 +111,23 @@
 
     <p class="subject mono" title={commit.sha}>{commit.sha.slice(0, 7)} · {commit.subject}</p>
 
-    {#if busy}
+    {#if asking}
+      <AiRunOptions
+        {tab}
+        kind="report"
+        startLabel={t('ai.run.startReport')}
+        onstart={(selection) => void start(selection)}
+        oncancel={onclose}
+      />
+    {:else if busy}
       <p class="state" role="status" data-testid="report-busy">
         <Icon name="loader" size={14} spin />{t('report.generating')}
       </p>
     {:else if error}
       <div class="state bad" role="alert">
         <p>{error}</p>
-        {#if contextLimit}
-          <p class="hint" data-testid="report-context-hint">
-            {t('report.tooLargeHint', { limit: formatBytes(contextLimit) })}
-          </p>
-        {/if}
         <div class="actions">
-          <button type="button" class="btn btn-sm" onclick={() => void start()}>{t('report.retry')}</button>
-          {#if contextLimit}
-            <button
-              type="button"
-              class="btn btn-sm btn-primary"
-              data-testid="report-more-context"
-              disabled={nextLimit > MAX_CONTEXT_BYTES}
-              onclick={() => void retryWithMoreContext()}
-            >
-              <Icon name="sparkles" size={13} />{t('report.moreContext', { limit: formatBytes(nextLimit) })}
-            </button>
-          {/if}
+          <button type="button" class="btn btn-sm" onclick={retry}>{t('report.retry')}</button>
         </div>
       </div>
     {:else if report}

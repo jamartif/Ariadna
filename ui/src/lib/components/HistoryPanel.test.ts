@@ -140,6 +140,7 @@ describe('Historial', () => {
     // Antes de pulsar «Guardar» no se escribe nada.
     expect((api as unknown as { __reports: () => unknown[] }).__reports()).toHaveLength(0);
 
+    await userEvent.click(await within(dlg).findByTestId('ai-run-start'));
     const body = await within(dlg).findByTestId('report-body');
     expect(body).toHaveTextContent('Qué cambia');
     expect(body).toHaveTextContent('Riesgos y zonas sensibles');

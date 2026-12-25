@@ -444,6 +444,14 @@ export type AiProfileKind = 'personal' | 'empresa';
 export type AiAvailability = 'available' | 'missing' | 'failed';
 export type AiLanguage = 'auto' | 'es' | 'en';
 export type AiStyle = 'plain' | 'conventional';
+/** Esfuerzo de razonamiento opcional para una ejecución concreta. */
+export type AiEffort = 'low' | 'medium' | 'high';
+/** Modelo y esfuerzo elegidos para una ejecución; no se guardan en Ajustes. */
+export interface AiRunSelection {
+  provider: string | null;
+  model: string | null;
+  effort: AiEffort | null;
+}
 /** Backend que genera los bloques de una revisión de PR. */
 export type ReviewBackend = 'cli' | 'anthropic' | 'openAiCompat';
 /** Backend HTTP concreto de un endpoint (CLI no es un endpoint HTTP). */

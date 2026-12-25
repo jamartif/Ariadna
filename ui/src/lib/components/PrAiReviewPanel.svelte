@@ -6,6 +6,7 @@
   import type { IconName } from '$lib/components/icons';
   import { relativeTime } from '$lib/util/time';
   import type { Tone } from '$lib/util/pr';
+  import AiRunOptions from './AiRunOptions.svelte';
   import EmptyState from './EmptyState.svelte';
   import Icon from './Icon.svelte';
   import MarkdownView from './MarkdownView.svelte';
@@ -33,7 +34,7 @@
   // Informe guardado de una sesión anterior: se pide una vez, sin volver a pagar la revisión.
   $effect(() => {
     const id = d?.id;
-    if (id !== undefined && id !== null && !review.loadedFor(id) && !review.running && !review.loading) void review.load(id);
+    if (id !== undefined && id !== null && !review.loadedFor(id) && review.loadFailedFor !== id && !review.running && !review.loading) void review.load(id);
   });
 
   const PHASE_LABEL: Record<AiReviewPhase, MessageKey> = {
@@ -96,6 +97,16 @@
 </script>
 
 <div class="scroll">
+  {#if review.askingFor === d?.id && !review.running}
+    <AiRunOptions
+      tab={pr.tab}
+      kind="review"
+      startLabel={t('pr.aiReview.start')}
+      onstart={(selection) => d && void review.start(d.id, d.sourceCommit, selection)}
+      oncancel={() => review.cancelAsk()}
+    />
+  {/if}
+
   {#if review.running}
     <section class="blk" data-testid="pr-ai-review-progress" aria-live="polite" aria-busy="true">
       <h3>{t('pr.aiReview.starting')}</h3>
@@ -130,7 +141,19 @@
       </p>
     </section>
   {:else if review.error}
-    <PrError error={review.error} onretry={() => d && void review.start(d.id, d.sourceCommit)} ondismiss={() => review.dismissError()} />
+    <PrError
+      error={review.error}
+      onretry={() => {
+        if (!d) return;
+        if (review.loadedFor(d.id)) {
+          review.ask(d.id);
+        } else {
+          review.dismissError();
+          void review.openOrAsk(pr);
+        }
+      }}
+      ondismiss={() => review.dismissError()}
+    />
   {/if}
 
   {#if review.cancelled && r}
@@ -233,12 +256,12 @@
 
     {#if review.stale}
       <p class="line">
-        <button type="button" class="btn btn-sm" onclick={() => d && void review.start(d.id, d.sourceCommit)}>
+        <button type="button" class="btn btn-sm" onclick={() => d && review.ask(d.id)}>
           <Icon name="sparkles" size={13} />{t('pr.aiReview.reviewAgain')}
         </button>
       </p>
     {/if}
-  {:else if !review.running && !review.error && !review.loading}
+  {:else if !review.running && !review.error && !review.loading && review.askingFor !== d?.id}
     <div data-testid="pr-ai-review-empty">
       <EmptyState icon="sparkles" title={t('pr.aiReview.empty.title')} body={t('pr.aiReview.empty.body')}>
         <PrAiReviewButton {pr} {review} testid="pr-ai-review-start" />
