@@ -1,0 +1,89 @@
+## 1. Implementación
+
+- [ ] 1.1 Añadir el esfuerzo a los backends de `ariadna-ai`
+  Objetivo: que los CLI y los endpoints HTTP acepten un esfuerzo opcional. Sin esfuerzo, los argumentos y los cuerpos HTTP deben ser idénticos a los actuales. Sin dependencias nuevas.
+  
+  1. `models.rs`: añade el enum público `ReasoningEffort { Low, Medium, High }` (derive Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize; serde `rename_all = "lowercase"`) con `pub fn as_str(self) -> &'static str` (`low`, `medium`, `high`). Expórtalo en `lib.rs`.
+  2. `commands.rs`, único módulo que conoce los flags:
+     - Añade `effort_args(provider, effort: ReasoningEffort) -> Vec<OsString>`. Claude y Copilot: `["--effort", nivel]`. Codex: `["-c", "model_reasoning_effort=<nivel>"]`. Usa constantes para los flags y las tres cadenas de Codex, con un comentario «SPIKE (no verificado)».
+     - Cambia `args_with_model(provider, model)` a `args_with_model(provider, model, effort: Option<ReasoningEffort>)`. Los argumentos de modelo y de esfuerzo se insertan donde hoy va el modelo: en Codex antes del marcador `-`, que debe seguir siendo el último; en los demás, al final.
+     - Añade a `cmd_shim_allowed_args` `--effort`, `low`, `medium`, `high`, `-c` y las tres cadenas `model_reasoning_effort=...`. No añadas nombres de modelo.
+  3. `provider.rs`: añade `pub effort: Option<ReasoningEffort>` a `CliProviderConfig` (`None` en `new`) y pásalo a `args_with_model` en `complete`.
+  4. `http/mod.rs`: añade `pub effort: Option<ReasoningEffort>` a `EndpointConfig` (`None` en `new`) y el constructor `with_effort(mut self, effort: Option<ReasoningEffort>) -> Self`. Da a `HttpEndpointClient` un método `effort()`.
+  5. `http/anthropic.rs`, solo en `complete_raw` (no en `ping`): si hay esfuerzo, `body["output_config"] = json!({ "effort": nivel })`.
+  6. `http/openai_compat.rs`, en `request_with_mode`: si hay esfuerzo, `body["reasoning_effort"] = nivel`. Debe ir en todos los modos JSON.
+  
+  Tests:
+  - `commands.rs`: adapta el test que llama a `args_with_model`. Añade: argumentos exactos de esfuerzo por proveedor; Codex con modelo y esfuerzo deja `-` al final; sin modelo ni esfuerzo el resultado es igual a `build_args`; los argumentos de esfuerzo de Codex y Copilot están en la lista blanca.
+  - `tests/http_backends.rs`: con esfuerzo alto, el cuerpo de Anthropic lleva `output_config.effort = high` y el de OpenAI `reasoning_effort = high`; sin esfuerzo, ninguna de las dos claves aparece (inspecciona `server.received_requests()`).
+  
+  Verifica con `cargo test -p ariadna-ai`.
+
+- [ ] 1.2 Aplicar la selección y quitar los topes en el núcleo
+  Objetivo: `ai_commit_report` y `ai_review_pull_request` aceptan una selección opcional de modelo y esfuerzo para esa ejecución, y dejan de aplicar topes de contexto y de tokens totales.
+  
+  1. `src-tauri/src/core/api.rs`: añade `AiRunSelection { provider: Option<String>, model: Option<String>, effort: Option<ariadna_ai::ReasoningEffort> }` (derive Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize; serde camelCase y `default`). Añade `pub selection: Option<AiRunSelection>` a `AiReviewOptions` y `None` en su `Default`. Reexporta el tipo en `core/mod.rs` junto a los demás.
+  2. `src-tauri/src/core/ai.rs`, en `AiService`:
+     - `provider_with(id, st, effort: Option<ReasoningEffort>) -> CliProvider` con el cuerpo actual de `provider` más `cfg.effort = effort`. `provider(id, st)` pasa a llamar a `provider_with(id, st, None)`.
+     - `snapshot_for_run(rule: Option<&RuleMatch>, sel: Option<&AiRunSelection>) -> ApiResult<StoredAi>`: parte de `snapshot_with(rule)` y pone `settings.max_context_bytes = usize::MAX` en la copia. Si hay selección, normaliza el modelo (trim; vacío = `None`) y valídalo con `is_valid_model_name`; si falla, error `INVALID_MODEL` con el mismo mensaje que `update`. Con `provider`: valida con `parse_provider`, fija `settings.provider` con `parse_choice` y llama a `settings.set_model(id, model)`; `None` borra el modelo en la copia y significa «el del CLI». Sin `provider` pero con modelo: `Err(invalid("provider", ""))`. Sin `provider` ni modelo: conserva lo de Ajustes. Nunca guardes esta copia.
+  3. Informe de commit: `ai_commit_report(tab_id, sha, selection: Option<AiRunSelection>)`, que la pasa a `ai_report_inner`.
+     - Sustituye los dos `snapshot_with` (inicial y posterior al consentimiento) por `snapshot_for_run`.
+     - Elimina `clamp_patch` y su llamada: el diff va entero tras `drop_sensitive_chunks`. Quita también la validación con `AiContextPolicy` de esta función. Deja `truncated: false` en la respuesta; el campo se elimina en la última tarea.
+     - Crea los proveedores con `provider_with(id, &st, effort)`.
+  4. `src-tauri/src/tauri_layer.rs`: `ai_commit_report` recibe `selection: Option<AiRunSelection>` y lo reenvía.
+  5. `src-tauri/src/core/pr_review_ops.rs`, `ai_review_inner`:
+     - Mira primero el backend con `svc.snapshot_with(rule).profile().review.backend`. Si es `Cli`, usa `snapshot_for_run(rule, options.selection.as_ref())`. Si es HTTP, usa `snapshot_for_run(rule, None)`. Aplica lo mismo en las dos relecturas tras el consentimiento. La validación debe ocurrir antes de descargar la PR.
+     - HTTP: tras `selected_http_endpoint`, si la selección trae modelo no vacío, valídalo igual (`INVALID_MODEL`) y sustituye `endpoint.model` solo en la copia local; sin modelo, conserva el del endpoint. Pasa el esfuerzo con `EndpointConfig::with_effort`. No cambies la clave de consentimiento.
+     - CLI: `review_cli_backend` recibe el esfuerzo y usa `provider_with`.
+     - `ReviewOptions`: no asignes `max_input_tokens_per_call` (vale el 14 000 de `ReviewOptions::default()`) y pon `max_total_input_tokens: u32::MAX`. Conserva `max_files` y `max_concurrency` del perfil. No cambies `crates/ariadna-review`.
+  6. Los demás flujos (mensaje de commit, descripción de PR, conflictos) no cambian y conservan su tope.
+  
+  Tests:
+  - `core/tests/ai.rs`, con `Ai::new(ok_script)`: (a) con `max_context_bytes` a 4 000 y un commit de más de 100 000 bytes, `ai_commit_report` funciona y el stdin contiene la primera y la última línea del diff; (b) con proveedor `claude`, modelo `opus` y esfuerzo alto, el archivo `.args` contiene `--model`, `opus`, `--effort` y `high`, y el modelo de `ai_state` no cambia; (c) con `sonnet` guardado en Ajustes y modelo `None` en la selección, `.args` no contiene `--model`; (d) un modelo `--malo` da `INVALID_MODEL` y el CLI no se ejecuta.
+  - `core/tests/pr_review.rs`: una PR con 70 ficheros `grande(i, 30_000)` termina sin `AI_REVIEW_TOO_LARGE`, y el test comprueba que `stats.input_tokens` supera 400 000; un modelo no válido da `INVALID_MODEL` sin llamar al doble LLM. Los tests actuales con `None` deben seguir pasando.
+  
+  Verifica con `cargo test -p ariadna-app`.
+
+- [ ] 1.3 Preguntar modelo y esfuerzo en la interfaz
+  Objetivo: el informe de commit y la revisión de PR preguntan modelo y esfuerzo antes de empezar. Lee `AGENTS.md`: en iteración, ejecuta solo los tests afectados.
+  
+  1. Contrato:
+     - `types.ts`: `AiEffort = 'low' | 'medium' | 'high'` y `AiRunSelection { provider: string | null; model: string | null; effort: AiEffort | null }`.
+     - `api.ts` y `tauriApi.ts`: `aiCommitReport(tabId, sha, selection: AiRunSelection | null)`; el comando recibe `{ tabId, sha, selection }`.
+     - `prReviewTypes.ts`: `selection: AiRunSelection | null` en `AiReviewOptions`.
+     - `mockApi.ts`: `aiCommitReport` acepta la selección; si trae proveedor usa ese y su modelo. Quita solo de este método el caso `ai-too-large`; se mantiene en el mensaje de commit.
+     - Adapta la llamada de `contract.test.ts` pasando `null`.
+  2. Componente nuevo `ui/src/lib/components/AiRunOptions.svelte`, con props `tab`, `kind: 'report' | 'review'`, `startLabel`, `onstart(selection)` y `oncancel()`.
+     - Al montar llama a `tab.ai.loadState()` y muestra un estado de carga hasta que termina, para no usar ajustes antiguos.
+     - Destino: si `kind === 'review'` y `state.review.backend !== 'cli'`, es el endpoint activo (`provider: null`, modelo inicial `endpoint.model`, sin opción «por defecto»). En otro caso es un CLI: con `choice` distinto de `auto`, ese proveedor; con `auto`, el primero habilitado, `available` y consentido y, si no hay, el primero habilitado y `available`. Muestra el nombre del destino.
+     - Modelo: un `select` con «El del CLI (por defecto)» (valor vacío, solo CLI), `provider.models`, el modelo guardado si no está en la lista y «Otro…», que muestra un campo de texto. Valida con la misma expresión `MODEL_RE` de `AiSection.svelte` y reutiliza las claves `settings.ai.model*`. Vacío o no válido en «Otro…» muestra el error y desactiva el botón de inicio. Valor inicial: el modelo guardado.
+     - Esfuerzo: un `select` con «El del modelo (por defecto)» (= `null`), «Bajo», «Medio» y «Alto». Siempre empieza en el valor por defecto.
+     - Si no hay destino utilizable, oculta el modelo y permite iniciar con `provider: null` y `model: null`: el núcleo devolverá el error correspondiente.
+     - Test ids: `ai-run-options`, `ai-run-model`, `ai-run-model-name`, `ai-run-effort`, `ai-run-start`, `ai-run-cancel`. Etiquetas accesibles y estilos con las variables CSS existentes.
+  3. `CommitReportDialog.svelte`: no llames a `start()` al montar. Muestra primero `AiRunOptions` (kind `report`; cancelar cierra el diálogo). Al confirmar, `start(selection)`. En error, «Reintentar» vuelve a la pregunta. Elimina `contextLimit`, `nextLimit`, `MAX_CONTEXT_BYTES`, `formatBytes`, `retryWithMoreContext`, el aviso y el botón de más contexto, y las claves `report.tooLargeHint` y `report.moreContext` en los dos idiomas.
+  4. `stores/prReview.svelte.ts`: añade `askingFor = $state<number | null>(null)`, `ask(prId)` (no hace nada si está `running`; borra `error` y fija `askingFor`) y `cancelAsk()`. `start(prId, sourceCommit, selection)` pone `askingFor` a `null` e incluye `selection` en las opciones. `release()` también lo limpia.
+  5. `PrAiReviewButton.svelte`: `go()` llama a `review.ask(d.id)` en vez de `start`, y después a `pr.setView('aiReview')`; con informe vigente solo cambia de vista. `PrAiReviewPanel.svelte`: si `review.askingFor === d?.id` y no está en curso, muestra `AiRunOptions` (kind `review`) arriba del panel; confirmar llama a `review.start(d.id, d.sourceCommit, selection)` y cancelar a `cancelAsk()`. «Reintentar» y «Volver a revisar» llaman a `review.ask(d.id)`. Oculta el estado vacío mientras se pregunta.
+  6. Textos nuevos en `es.screens.ts` y `en.screens.ts` con prefijo `ai.run.`.
+  
+  Tests:
+  - Reescribe `CommitReportDialog.test.ts`: al abrir se pregunta y `aiCommitReport` no se ha llamado; al elegir `opus` y esfuerzo alto se llama con `{ provider: 'claude', model: 'opus', effort: 'high' }`; un modelo no válido desactiva el inicio; tras un error (`ai-quota`), «Reintentar» vuelve a preguntar.
+  - `HistoryPanel.test.ts`: pulsa `ai-run-start` antes de esperar el informe.
+  - `PrAiReviewPanel.test.ts`: en los tres tests que lanzan la revisión, pulsa `ai-run-start` tras el botón. Añade: pulsar el botón no llama a `aiReviewPullRequest`; cancelar vuelve al estado vacío; la selección llega en las opciones; con un endpoint HTTP activo aparece su modelo y `provider` es `null`.
+  
+  Verifica desde `ui/` con `npm run check` y `npx vitest run` de esos archivos con `--pool=forks`.
+
+- [ ] 1.4 Retirar los topes de tokens de Ajustes y del contrato, y actualizar la documentación
+  Objetivo: eliminar la configuración que ya no se usa. Conserva `maxContextBytes`, `maxFiles` y `concurrency`.
+  
+  1. `crates/ariadna-ai/src/models.rs`: quita `max_input_tokens_per_call` y `max_total_input_tokens` de `ReviewSettings`, de su `Default` y de `sanitize`. No añadas `deny_unknown_fields`: los JSON antiguos deben seguir cargando. No toques los campos del mismo nombre de `ReviewOptions` en `crates/ariadna-review`, que son internos.
+  2. Interfaz: quita `maxInputTokensPerCall` y `maxTotalInputTokens` de `types.ts`, de `validate.ts` y de `mockApi.ts` (valores iniciales y `reviewProblem`). En `AiSection.svelte` quita los dos campos, sus constantes `REVIEW_INPUT_MIN`, `REVIEW_INPUT_MAX` y `REVIEW_TOTAL_MAX`, sus validaciones y sus nombres en `updateReviewLimit`. Quita las claves `settings.ai.review.maxInput` y `settings.ai.review.maxTotal` en los dos idiomas.
+  3. Quita `truncated` de `AiCommitReport` en `src-tauri/src/core/api.rs`, `src-tauri/src/core/ai.rs`, `types.ts`, `validate.ts` y `mockApi.ts`, junto con el aviso de `CommitReportDialog.svelte` y la clave `report.truncated` en los dos idiomas. No toques los `truncated` de conflictos ni de `AiReviewStats`.
+  4. `settings.ai.maxContextHint` en los dos idiomas: debe decir que lo usan el mensaje de commit, la descripción de PR y la resolución de conflictos, que lo que no cabe no se envía, y que el informe de un commit y la revisión de PR no usan este tope. Corrige los comentarios de `maxContextBytes` y `max_context_bytes` que mencionan el informe de cambios (`types.ts`, `validate.ts`, `api.rs`, `ai.rs`).
+  5. `docs/ipc.md`: actualiza `ai_update_settings` (forma de `review`), `ai_commit_report` (argumento `selection`, sin `truncated`), `ai_review_pull_request` (`options.selection`), la forma de `AiRunSelection` y los argumentos de esfuerzo por proveedor, marcados como no verificados. Indica que la revisión no tiene tope total de tokens y que `AI_REVIEW_TOO_LARGE` queda reservado en el motor.
+  6. `CHANGELOG.md`: añade el cambio en `[Sin publicar]`. No subas la versión.
+  
+  Tests:
+  - `models.rs`: un JSON de `ReviewSettings` con `maxInputTokensPerCall` y `maxTotalInputTokens` se carga sin error y conserva `maxFiles` y `concurrency`.
+  - `AiSection.test.ts`: la sección de revisión no muestra «Tokens de entrada por llamada» ni «Tokens de entrada totales», y sí «Ficheros por revisión» y «Peticiones simultáneas».
+  
+  Verifica con `cargo test -p ariadna-ai`, `cargo test -p ariadna-app` y, desde `ui/`, `npm run check`, `npm test` y `npm run build` una sola vez.
