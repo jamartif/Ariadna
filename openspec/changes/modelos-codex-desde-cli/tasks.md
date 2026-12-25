@@ -15,7 +15,7 @@
      - Conserva solo las entradas con `visibility` exactamente igual a `"list"` y `slug` de texto que pase `is_valid_model_name`. Guarda el `slug` recortado.
      - Mantén el orden y elimina duplicados conservando el primero: la UI usa el nombre como clave de un `#each` y un duplicado la rompería.
      - Una entrada mal formada se descarta sin afectar al resto. Si no hay JSON reconocible, devuelve un vector vacío.
-     - Tests: mezcla de `list`, `hide` y `none`; entrada sin `visibility`; entrada sin `slug`; `slug` con espacios o que empieza por `-`; duplicados; orden conservado; aviso de texto antes del JSON; texto que no es JSON; cadena vacía; `models` que no es un array.
+     - Tests: mezcla de `list`, `hide` y `none`; entrada sin `visibility`; entrada sin `slug`; `slug` con espacios interiores o que empieza por `-`; duplicados; orden conservado; aviso de texto antes del JSON; texto que no es JSON; cadena vacía; `models` que no es un array.
   
   3. `crates/ariadna-ai/src/provider.rs`
      - Constante `MODELS_MAX_OUTPUT: usize = 8 * 1024 * 1024`, con un comentario: el catálogo puede incluir las instrucciones base de cada modelo y superar el tope general.
@@ -44,7 +44,7 @@
      - En el test `cada_cli_ofrece_modelos_validos`, exige al menos un modelo solo para Claude y Copilot, y comprueba que la lista fija de Codex está vacía.
   
   2. `src-tauri/src/core/ai.rs`
-     - `compose_state` recibe un parámetro más, `codex_models: &[String]`. Para Codex, `models` es esa lista; para Claude y Copilot sigue siendo `suggested_models`.
+     - `compose_state` recibe un parámetro más, `codex_models: &[String]`. Para Codex, `models` es esa lista; para Claude y Copilot sigue siendo `suggested_models`. Ajusta todos sus llamadores, incluidos los tests.
      - En `ai_state_now`, tras obtener `st` con `snapshot_with(rule)`, calcula el directorio con `ensure_config_dir(&st, st.active_profile, ProviderId::Codex)` y crea el proveedor con `provider(ProviderId::Codex, &st)`. Ejecuta `ai_availability(&st)` y `visible_models(dir.as_deref())` en paralelo con `tokio::join!`.
      - No metas la consulta en `ai_availability`: también la usa `get_cli_status` en `src-tauri/src/core/settings.rs`, que no necesita modelos.
      - Un fallo de la consulta no cambia `availability`, `hint` ni el resultado de `ai_state` o `ai_update_settings`.
@@ -58,12 +58,11 @@
      - Perfil Empresa: `CODEX_HOME` es `profiles_dir()/empresa/codex`. Perfil Personal sin aislar: Ariadna no fija ese directorio.
      - Un modelo de Codex guardado que no está en el catálogo se conserva en `model`.
   
-  4. Interfaz. No cambies `AiSection.svelte` ni `AiConsentDialog.svelte`: ya funcionan con `models` vacío. Mantén los modelos de `mockApi.ts`, que son datos de demostración.
+  4. Interfaz. No cambies los componentes en esta tarea: ya funcionan con `models` vacío. Mantén los modelos de `mockApi.ts`, que son datos de demostración.
      - `ui/src/lib/i18n/es.settings.ts`, `settings.ai.modelHint`: «Modelo que usará {name}. Si no aparece en la lista, elige «Otro…» y escribe su nombre.»
-     - `ui/src/lib/i18n/en.settings.ts`, misma clave: «Model {name} will use. If it is not in the list, choose “Other…” and type its name.» Comprueba que el nombre de la opción coincide con `settings.ai.modelOther` en inglés y ajústalo si no.
+     - `ui/src/lib/i18n/en.settings.ts`, misma clave: «Model {name} will use. If it is not in the list, choose “Other…” and type its name.»
      - Actualiza el comentario de `models` en `ui/src/lib/api/types.ts`.
      - `SettingsDialog.test.ts`: con `models: []` en Codex, las opciones son exactamente `''` y `__other`, y «Otro…» permite guardar `o3`. Consigue la lista vacía envolviendo tanto `api.aiState` como `api.aiUpdateSettings`, para que el estado siga vacío tras guardar; tras guardar, `o3` aparece seleccionado.
-     - `CommitBarAi.test.ts`: con `models: []` en Codex y sin modelo guardado, el diálogo ofrece solo la opción `''` y ningún campo de texto.
   
   5. Documentación
      - `README.md`, punto «Model per provider»: Codex ofrece los modelos visibles de `codex debug models`; si falla, quedan el valor por defecto del CLI y «Other…». Quita la lista fija de Codex y la frase que dice que ningún CLI publica modelos.
@@ -71,4 +70,40 @@
      - `docs/ia-codex.md`: añade el comando, el criterio `visibility == "list"`, el uso de `CODEX_HOME` y el comportamiento si falla. En «Qué falta por comprobar», anota que el formato de `codex debug models` no se ha verificado con el CLI real. Si tienes `codex` instalado, ejecuta el comando y anota la versión y el resultado; si no, no lo des por verificado.
      - `docs/ipc.md`: en `ai_state`, añade `model` y `models` a `ProviderState` y explica de dónde salen los de Codex; en los argumentos por proveedor, añade `debug models`.
   
-  Verificación: `cargo test -p ariadna-ai`, `cargo test -p ariadna-app ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts src/lib/components/CommitBarAi.test.ts --pool=forks` y `npm run check`.
+  Verificación: `cargo test -p ariadna-ai`, `cargo test -p ariadna-app ai` y, desde `ui/`, `npx vitest run src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`.
+
+- [ ] 1.3 Añadir «Otro…» al diálogo de activación de la IA
+  El desplegable de modelo de `ui/src/lib/components/AiConsentDialog.svelte` debe ofrecer «Otro…» para Claude, Codex y Copilot, siempre, haya o no modelos conocidos. Toma como referencia la fila de modelo de `ui/src/lib/components/settings/AiSection.svelte`, pero aquí nada se guarda hasta confirmar el diálogo.
+  
+  1. Validación compartida
+     - Crea `ui/src/lib/util/aiModel.ts` y mueve ahí `MODEL_RE` desde `AiSection.svelte`, con su comentario, exportada y sin cambiar la expresión. Impórtala en `AiSection.svelte`, que la usa en `saveManualModel` y `reviewProblemText`. No cambies nada más de ese componente.
+  
+  2. `AiConsentDialog.svelte`
+     - Estado nuevo: `manualModel` (`Record<string, boolean>`) y un error de modelo por proveedor (`Record<string, string | null>`). Sigue usando `modelDraft` para el texto.
+     - Última opción del desplegable: `<option value="__other">{t('settings.ai.modelOther')}</option>`. El valor del `select` es `__other` si `manualModel[p.id]`; si no, `modelDraft[p.id] ?? p.model ?? ''`, como ahora.
+     - Al elegir `__other`: `manualModel[p.id] = true` y `modelDraft[p.id]` toma `modelDraft[p.id] ?? p.model ?? ''`. Nunca guardes `__other` en `modelDraft`.
+     - Al elegir otra opción: `manualModel[p.id] = false`, `modelDraft[p.id]` toma el valor elegido y se borra el error.
+     - Si `manualModel[p.id]`, muestra debajo un `<label class="mini">` con `t('settings.ai.modelName')` y un `<input class="field" type="text" maxlength={64}>` con `placeholder={t('settings.ai.modelPlaceholder')}`, `disabled={saving || !p.enabled}` y `aria-invalid` cuando haya error. `oninput` actualiza `modelDraft` y borra el error. Enter no necesita comportamiento propio.
+     - Si hay error, muéstralo en un `<p class="hint bad" role="alert">` con color `var(--danger)`. Usa el texto existente `settings.ai.modelInvalid`. No hacen falta claves de idioma nuevas.
+     - Separa el desplegable, el campo y el error dentro de `.modelrow` con los espacios ya usados en el archivo.
+     - En `save(turnOn)`, solo para el CLI elegido y si `choice !== 'auto'`: si `manualModel[choice]`, recorta el texto antes de compararlo y guardarlo. Un texto vacío equivale a `null`.
+     - Si el texto no está vacío y no cumple `MODEL_RE`: con `turnOn === true`, muestra el error, no llames a `saveSettings`, no dejes `saving` activo y mantén el diálogo abierto; con `turnOn === false` («Desactivar IA»), guarda el resto sin incluir `model`.
+     - Se mantiene lo actual: si el modelo no cambia, el parche no lleva la clave `model`; todo se guarda en una sola llamada; un borrador de un CLI que no es el elegido se ignora; cancelar o cerrar no guarda nada.
+  
+  3. `ui/src/lib/components/CommitBarAi.test.ts`
+     - En el test «en Automático no hay desplegable de modelo…», las opciones pasan a ser `['', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', '__other']`; sigue sin haber campo de texto hasta elegir «Otro…».
+     - Tests nuevos:
+       - Con `models: []` en Codex y sin modelo guardado, las opciones son exactamente `''` y `__other`. Envuelve `api.aiState` y vuelve a cargar el estado, o ajusta `tab.ai.state`, antes de abrir el diálogo.
+       - Elegir «Otro…», escribir ` o3 ` y pulsar «Activar IA» guarda `o3` con una sola llamada a `aiUpdateSettings` y cierra el diálogo.
+       - Escribir `dos palabras` y pulsar «Activar IA» muestra «Nombre no válido», no llama a `aiUpdateSettings` y deja el diálogo abierto. Al corregir el texto desaparece el error y se puede guardar.
+       - Con un modelo guardado, «Otro…» lo muestra en el campo; al vaciarlo y confirmar, el modelo queda en `null`.
+       - Elegir «Otro…» y después un modelo de la lista oculta el campo y guarda el de la lista.
+       - Escribir un nombre y cancelar no llama a `aiUpdateSettings`.
+       - Con la IA activa (abre el diálogo como en el test «desactivar la IA desde el diálogo…», con el escenario `ai-not-logged`) y un nombre no válido, «Desactivar IA» la desactiva y el parche no lleva `model`.
+     - Al buscar el campo, usa la etiqueta «Nombre del modelo» dentro del diálogo.
+  
+  4. Documentación
+     - `CHANGELOG.md`, sección «Sin publicar»: en la entrada del desplegable del diálogo de activación, añade que «Otro…» permite escribir el modelo.
+     - `README.md`, punto «Model per provider»: indica que el modelo también se puede elegir o escribir en el diálogo de activación.
+  
+  Verificación, desde `ui/`: `npx vitest run src/lib/components/CommitBarAi.test.ts src/lib/components/SettingsDialog.test.ts --pool=forks` y `npm run check`. Como es la última tarea, ejecuta una vez `npm test` y `npm run build` al terminar.
