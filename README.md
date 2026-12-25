@@ -125,15 +125,14 @@ with the session you already have on the machine, and the prompt travels over **
 | GitHub Copilot (any plan) | `copilot` | Verified with `GitHub Copilot CLI 1.0.112` (2026-11-14) |
 | Codex (ChatGPT Free/Go/Plus/Pro/Business/Enterprise) | `codex` | Verified with `codex-cli 0.169.0` (2026-11-17) |
 
-- **Model per provider**: Settings › AI lets you pick the model for each provider. None of the
-  three CLIs publishes a model list (their `--help` only documents `--model`/`-m`), so the
+- **Model per provider**: Settings › AI lets you pick the model for each provider. The
   drop-down holds a short list: aliases each CLI documents itself (`sonnet`, `opus`, `haiku`,
-  `fable` for Claude; `auto` for Copilot) and a hand-maintained list for Codex (`gpt-5.5`,
-  `gpt-5.4`, `gpt-5.4-mini`) that Ariadna keeps itself and is **not verified with the CLI**;
-  **Other…** opens a text field with basic validation (letters, digits and `- _ . : /`, 64
-  characters max, otherwise `INVALID_MODEL`). The value is saved in the app settings and used on
-  every call: `--model` for Claude and Copilot, `-m` for Codex. Empty means "the CLI's own
-  default".
+  `fable` for Claude; `auto` for Copilot), and for Codex the models that
+  `codex debug models` marks as visible (`visibility == "list"`), in the CLI's order. If that
+  command fails, Codex only offers its CLI default and **Other…**. **Other…** opens a text
+  field with basic validation (letters, digits and `- _ . : /`, 64 characters max, otherwise
+  `INVALID_MODEL`). The value is saved in the app settings and used on every call: `--model`
+  for Claude and Copilot, `-m` for Codex. Empty means "the CLI's own default".
 
 - **Cloning a repository that needs credentials** never asks for a token you already have:
   if `gh` (GitHub) or `glab` (GitLab) **are installed and signed in**, Ariadna offers that

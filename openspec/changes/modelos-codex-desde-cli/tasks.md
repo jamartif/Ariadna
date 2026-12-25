@@ -35,7 +35,7 @@
   
   Verificación: `cargo test -p ariadna-ai`.
 
-- [ ] 1.2 Usar esos modelos en el estado de IA y retirar la lista fija
+- [x] 1.2 Usar esos modelos en el estado de IA y retirar la lista fija
   Requiere `CliProvider::visible_models(config_dir: Option<&Path>) -> Vec<String>` de la tarea anterior.
   
   1. `crates/ariadna-ai/src/models.rs`
