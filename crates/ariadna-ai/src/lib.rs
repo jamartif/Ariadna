@@ -35,8 +35,9 @@ pub use http::{anthropic::AnthropicBackend, openai_compat::OpenAiCompatBackend, 
 pub use models::{
     is_valid_model_name, suggested_models, AccountInfo, AccountState, AiContextPolicy, AiError,
     AiSettings, AiSuggestion, Availability, CommitLanguage, CommitOptions, CommitStyle,
-    ConflictOption, HttpEndpoint, JsonMode, ProviderChoice, ProviderId, ReviewBackend,
-    ReviewSettings, SuggestionKind, SuggestionStatus, SummaryStyle, DEFAULT_MAX_CONTEXT_BYTES,
+    ConflictOption, HttpEndpoint, JsonMode, ProviderChoice, ProviderId, ReasoningEffort,
+    ReviewBackend, ReviewSettings, SuggestionKind, SuggestionStatus, SummaryStyle,
+    DEFAULT_MAX_CONTEXT_BYTES,
 };
 pub use orchestrator::{Limiter, Orchestrator, Profile, ProfileKind};
 pub use provider::{AiProvider, CallContext, CliProvider, CliProviderConfig};

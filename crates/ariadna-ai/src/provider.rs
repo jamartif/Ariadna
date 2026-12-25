@@ -21,8 +21,8 @@ use crate::commands::{
 use crate::env::{provider_env, EnvOptions};
 use crate::models::{
     new_suggestion_id, now_millis, AccountInfo, AiContextPolicy, AiError, AiSuggestion,
-    Availability, CommitOptions, ConflictOption, ProviderId, SuggestionKind, SuggestionStatus,
-    SummaryStyle,
+    Availability, CommitOptions, ConflictOption, ProviderId, ReasoningEffort, SuggestionKind,
+    SuggestionStatus, SummaryStyle,
 };
 use crate::parse::{
     error_from_failed_run, parse_claude_auth_status, parse_conflict_options,
@@ -164,6 +164,8 @@ pub struct CliProviderConfig {
     pub env: EnvOptions,
     /// Modelo elegido en Ajustes para este proveedor (`None` = el del CLI).
     pub model: Option<String>,
+    /// Esfuerzo de razonamiento (`None` = el del modelo).
+    pub effort: Option<ReasoningEffort>,
     /// Variables fijas añadidas tras la lista blanca (ganchos de prueba).
     pub extra_env: Vec<(OsString, OsString)>,
 }
@@ -181,6 +183,7 @@ impl CliProviderConfig {
             max_output_bytes: DEFAULT_MAX_OUTPUT,
             env: EnvOptions::default(),
             model: None,
+            effort: None,
             extra_env: Vec::new(),
         }
     }
@@ -307,7 +310,7 @@ impl CliProvider {
         let dir = CallDir::create(&self.cfg.sandbox_dir)?;
         let mut spec = self.spec(
             &resolved,
-            &args_with_model(id, self.cfg.model.as_deref()),
+            &args_with_model(id, self.cfg.model.as_deref(), self.cfg.effort),
             &dir.0,
             Some(ctx),
         )?;

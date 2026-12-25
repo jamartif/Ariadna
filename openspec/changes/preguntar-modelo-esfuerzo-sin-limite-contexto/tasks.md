@@ -1,6 +1,6 @@
 ## 1. Implementación
 
-- [ ] 1.1 Añadir el esfuerzo a los backends de `ariadna-ai`
+- [x] 1.1 Añadir el esfuerzo a los backends de `ariadna-ai`
   Objetivo: que los CLI y los endpoints HTTP acepten un esfuerzo opcional. Sin esfuerzo, los argumentos y los cuerpos HTTP deben ser idénticos a los actuales. Sin dependencias nuevas.
   
   1. `models.rs`: añade el enum público `ReasoningEffort { Low, Medium, High }` (derive Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize; serde `rename_all = "lowercase"`) con `pub fn as_str(self) -> &'static str` (`low`, `medium`, `high`). Expórtalo en `lib.rs`.

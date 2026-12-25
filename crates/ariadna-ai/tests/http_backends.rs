@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ariadna_ai::{
     AiError, AnthropicBackend, EndpointConfig, HttpEndpoint, JsonMode, LlmBackend, LlmRequest,
-    OpenAiCompatBackend, ReviewBackend, SecretStore, SessionSecrets,
+    OpenAiCompatBackend, ReasoningEffort, ReviewBackend, SecretStore, SessionSecrets,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -276,6 +276,122 @@ async fn cancelar_corta_la_peticion_http_en_vuelo() {
     cancel.cancel();
     let error = tarea.await.unwrap().unwrap_err();
     assert!(matches!(error, ariadna_ai::AiError::Cancelled));
+}
+
+#[tokio::test]
+async fn el_esfuerzo_alto_se_envia_en_anthropic_y_openai_compatible() {
+    let anthropic_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                )),
+        )
+        .expect(1)
+        .mount(&anthropic_server)
+        .await;
+    let anthropic = AnthropicBackend::new(
+        EndpointConfig::new(endpoint(&anthropic_server, ReviewBackend::Anthropic))
+            .with_effort(Some(ReasoningEffort::High)),
+        secrets(),
+        "personal",
+    )
+    .unwrap();
+    anthropic.complete_raw(request()).await.unwrap();
+    let requests = anthropic_server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["output_config"]["effort"], "high");
+
+    let openai_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                    "data: [DONE]\n\n"
+                )),
+        )
+        .expect(1)
+        .mount(&openai_server)
+        .await;
+    let openai = OpenAiCompatBackend::new(
+        EndpointConfig::new(endpoint(&openai_server, ReviewBackend::OpenAiCompat))
+            .with_effort(Some(ReasoningEffort::High)),
+        secrets(),
+        "personal",
+    )
+    .unwrap();
+    openai.complete_raw(request()).await.unwrap();
+    let requests = openai_server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["reasoning_effort"], "high");
+}
+
+#[tokio::test]
+async fn sin_esfuerzo_no_se_envia_ninguna_clave_de_esfuerzo() {
+    let anthropic_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "event: content_block_delta\n",
+                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                    "event: message_stop\n",
+                    "data: {\"type\":\"message_stop\"}\n\n"
+                )),
+        )
+        .expect(1)
+        .mount(&anthropic_server)
+        .await;
+    let anthropic = AnthropicBackend::new(
+        EndpointConfig::new(endpoint(&anthropic_server, ReviewBackend::Anthropic)),
+        secrets(),
+        "personal",
+    )
+    .unwrap();
+    anthropic.complete_raw(request()).await.unwrap();
+    let requests = anthropic_server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert!(body.get("output_config").is_none());
+
+    let openai_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                    "data: [DONE]\n\n"
+                )),
+        )
+        .expect(1)
+        .mount(&openai_server)
+        .await;
+    let openai = OpenAiCompatBackend::new(
+        EndpointConfig::new(endpoint(&openai_server, ReviewBackend::OpenAiCompat)),
+        secrets(),
+        "personal",
+    )
+    .unwrap();
+    openai.complete_raw(request()).await.unwrap();
+    let requests = openai_server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert!(body.get("reasoning_effort").is_none());
 }
 
 #[tokio::test]

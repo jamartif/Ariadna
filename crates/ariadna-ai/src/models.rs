@@ -13,6 +13,25 @@ pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 100_000;
 /// Tope de salida por defecto de una llamada HTTP de revisión.
 pub const DEFAULT_HTTP_MAX_OUTPUT_TOKENS: u32 = 8_192;
 
+/// Nivel de esfuerzo de razonamiento. `None` en los backends = el del modelo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        }
+    }
+}
+
 /// Proveedor concreto de IA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

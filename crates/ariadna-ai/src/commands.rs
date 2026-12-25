@@ -12,7 +12,7 @@
 
 use std::ffi::OsString;
 
-use crate::models::ProviderId;
+use crate::models::{ProviderId, ReasoningEffort};
 
 // ---------------------------------------------------------------- Claude (verificado)
 
@@ -44,6 +44,20 @@ pub const CODEX_SANDBOX_READ_ONLY: &str = "read-only";
 pub const CODEX_SKIP_GIT: &str = "--skip-git-repo-check";
 // SPIKE (no verificado): `-` = leer el prompt de stdin.
 pub const CODEX_STDIN_MARKER: &str = "-";
+// SPIKE (no verificado): `-c model_reasoning_effort=<nivel>`.
+pub const CODEX_CONFIG: &str = "-c";
+// SPIKE (no verificado):
+pub const CODEX_REASONING_EFFORT_LOW: &str = "model_reasoning_effort=low";
+// SPIKE (no verificado):
+pub const CODEX_REASONING_EFFORT_MEDIUM: &str = "model_reasoning_effort=medium";
+// SPIKE (no verificado):
+pub const CODEX_REASONING_EFFORT_HIGH: &str = "model_reasoning_effort=high";
+
+// ---------------------------------------------------------------- Esfuerzo (SPIKE, no verificado)
+// SPIKE (no verificado): `claude --effort <nivel>`.
+pub const CLAUDE_EFFORT: &str = "--effort";
+// SPIKE (no verificado): `copilot --effort <nivel>`.
+pub const COPILOT_EFFORT: &str = "--effort";
 
 // ---------------------------------------------------------------- Copilot (verificado)
 //
@@ -159,14 +173,47 @@ pub fn build_args(provider: ProviderId) -> Vec<OsString> {
     list.into_iter().map(OsString::from).collect()
 }
 
-/// Argumentos del proveedor con el modelo elegido, si hay uno.
+/// Argumentos del nivel de esfuerzo pedido.
+pub fn effort_args(provider: ProviderId, effort: ReasoningEffort) -> Vec<OsString> {
+    match provider {
+        ProviderId::Claude => vec![
+            OsString::from(CLAUDE_EFFORT),
+            OsString::from(effort.as_str()),
+        ],
+        ProviderId::Copilot => vec![
+            OsString::from(COPILOT_EFFORT),
+            OsString::from(effort.as_str()),
+        ],
+        ProviderId::Codex => {
+            let value = match effort {
+                ReasoningEffort::Low => CODEX_REASONING_EFFORT_LOW,
+                ReasoningEffort::Medium => CODEX_REASONING_EFFORT_MEDIUM,
+                ReasoningEffort::High => CODEX_REASONING_EFFORT_HIGH,
+            };
+            vec![OsString::from(CODEX_CONFIG), OsString::from(value)]
+        }
+    }
+}
+
+/// Argumentos del proveedor con el modelo y el esfuerzo elegidos, si hay alguno.
 ///
-/// Codex exige que `-m <modelo>` vaya **antes** del marcador `-` que le indica
-/// que lea el prompt de stdin. Claude y Copilot no tienen marcador de stdin.
-pub fn args_with_model(provider: ProviderId, model: Option<&str>) -> Vec<OsString> {
+/// Codex exige que `-m <modelo>` y `-c model_reasoning_effort=<nivel>` vayan **antes**
+/// del marcador `-` que le indica que lea el prompt de stdin. Claude y Copilot no
+/// tienen marcador de stdin.
+pub fn args_with_model(
+    provider: ProviderId,
+    model: Option<&str>,
+    effort: Option<ReasoningEffort>,
+) -> Vec<OsString> {
     let mut args = build_args(provider);
+    let mut extra = Vec::new();
     if let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) {
-        let model_args = model_args(provider, model);
+        extra.extend(model_args(provider, model));
+    }
+    if let Some(effort) = effort {
+        extra.extend(effort_args(provider, effort));
+    }
+    if !extra.is_empty() {
         let position = if provider == ProviderId::Codex {
             args.iter()
                 .position(|arg| arg.to_string_lossy() == CODEX_STDIN_MARKER)
@@ -174,7 +221,7 @@ pub fn args_with_model(provider: ProviderId, model: Option<&str>) -> Vec<OsStrin
         } else {
             args.len()
         };
-        args.splice(position..position, model_args);
+        args.splice(position..position, extra);
     }
     args
 }
@@ -243,6 +290,15 @@ pub fn cmd_shim_allowed_args() -> Vec<&'static str> {
         COPILOT_DENY_TOOL,
         COPILOT_AVAILABLE_TOOLS,
         COPILOT_NO_TOOLS,
+        CLAUDE_EFFORT,
+        COPILOT_EFFORT,
+        "low",
+        "medium",
+        "high",
+        CODEX_CONFIG,
+        CODEX_REASONING_EFFORT_LOW,
+        CODEX_REASONING_EFFORT_MEDIUM,
+        CODEX_REASONING_EFFORT_HIGH,
     ];
     v.extend_from_slice(COPILOT_DENY_RULES);
     v.sort_unstable();
@@ -325,7 +381,7 @@ mod tests {
 
     #[test]
     fn codex_pone_el_modelo_antes_del_marcador_de_stdin() {
-        let args: Vec<String> = args_with_model(ProviderId::Codex, Some("gpt-5-codex"))
+        let args: Vec<String> = args_with_model(ProviderId::Codex, Some("gpt-5-codex"), None)
             .into_iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
@@ -337,6 +393,93 @@ mod tests {
         assert!(model < marker, "{args:?}");
         assert_eq!(args.get(model + 1).map(String::as_str), Some("gpt-5-codex"));
         assert_eq!(marker + 1, args.len(), "el marcador debe ir al final");
+    }
+
+    #[test]
+    fn sin_modelo_ni_esfuerzo_el_resultado_es_build_args() {
+        for p in ProviderId::AUTO_ORDER {
+            assert_eq!(args_with_model(p, None, None), build_args(p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn los_argumentos_de_esfuerzo_son_exactos_por_proveedor() {
+        let to_strings = |args: Vec<OsString>| -> Vec<String> {
+            args.into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Claude, ReasoningEffort::Low)),
+            ["--effort", "low"]
+        );
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Claude, ReasoningEffort::Medium)),
+            ["--effort", "medium"]
+        );
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Claude, ReasoningEffort::High)),
+            ["--effort", "high"]
+        );
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Copilot, ReasoningEffort::High)),
+            ["--effort", "high"]
+        );
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Codex, ReasoningEffort::Low)),
+            ["-c", "model_reasoning_effort=low"]
+        );
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Codex, ReasoningEffort::Medium)),
+            ["-c", "model_reasoning_effort=medium"]
+        );
+        assert_eq!(
+            to_strings(effort_args(ProviderId::Codex, ReasoningEffort::High)),
+            ["-c", "model_reasoning_effort=high"]
+        );
+    }
+
+    #[test]
+    fn codex_con_modelo_y_esfuerzo_deja_el_marcador_al_final() {
+        let args: Vec<String> = args_with_model(
+            ProviderId::Codex,
+            Some("gpt-5-codex"),
+            Some(ReasoningEffort::High),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(args.last().map(String::as_str), Some(CODEX_STDIN_MARKER));
+        let marker = args.len() - 1;
+        let model = args.iter().position(|arg| arg == "-m").expect("-m");
+        let effort = args.iter().position(|arg| arg == "-c").expect("-c");
+        assert!(model + 1 < marker, "{args:?}");
+        assert_eq!(args.get(model + 1).map(String::as_str), Some("gpt-5-codex"));
+        assert!(effort + 1 < marker, "{args:?}");
+        assert_eq!(
+            args.get(effort + 1).map(String::as_str),
+            Some("model_reasoning_effort=high")
+        );
+    }
+
+    #[test]
+    fn los_argumentos_de_esfuerzo_de_codex_y_copilot_estan_en_la_lista_blanca() {
+        let allowed = cmd_shim_allowed_args();
+        for p in [ProviderId::Codex, ProviderId::Copilot] {
+            for effort in [
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ] {
+                for a in effort_args(p, effort) {
+                    let s = a.to_string_lossy();
+                    assert!(
+                        allowed.contains(&s.as_ref()),
+                        "{p:?} {s} no está en la lista"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
