@@ -343,6 +343,7 @@ export const enPr: Record<keyof typeof esPr, string> = {
   'pr.aiReview.intent.no': 'Does not match what the PR promises',
   'pr.aiReview.intent.unknown': 'Cannot tell whether it matches the PR',
   'pr.aiReview.missingTests': 'Missing tests',
+  'pr.aiReview.highlights': 'Highlights',
   'pr.aiReview.walkthrough': 'File walkthrough',
   'pr.aiReview.walkthrough.rest': 'Other changes',
   'pr.aiReview.excluded': 'Excluded from the request',

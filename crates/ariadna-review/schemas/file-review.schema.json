@@ -14,7 +14,7 @@
         "required": ["path", "walkthrough", "comments"],
         "properties": {
           "path": { "type": "string" },
-          "walkthrough": { "type": "string", "maxLength": 600 },
+          "walkthrough": { "type": "string", "maxLength": 4000 },
           "changeKind": { "enum": ["feature", "fix", "refactor", "test", "docs", "config", "chore"] },
           "comments": {
             "type": "array",

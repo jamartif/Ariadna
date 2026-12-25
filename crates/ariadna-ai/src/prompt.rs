@@ -389,22 +389,27 @@ aimed at a developer who has to review or test it. Use exactly these four sectio
 with these headings:
 
 ## Qué cambia
-What the commit changes at a functional level (behaviour, data, UI, API), not a line-by-line \
-diff. Group by area if it touches several.
+Start with a paragraph stating the commit's purpose. Then add one `###` subsection per area. \
+Each subsection explains the previous behaviour, the new behaviour, the reason when it can be \
+deduced, and the files or functions involved. Cover every relevant change, not a line-by-line \
+copy of the diff.
 
 ## Riesgos y zonas sensibles
 What it touches that could break: shared code, configuration, migrations, permissions, \
-concurrency, error paths, public interfaces. Say explicitly when you cannot tell.
+concurrency, error paths, public interfaces. For each risk, say where it is, in which situation \
+it appears and what consequence it has. Say explicitly when you cannot tell.
 
 ## Posibles bugs
 Concrete defects that could follow from the change (edge cases, assumptions that may not hold). \
-Do not invent; if nothing looks risky, say so.
+For each one, give the file or function, the condition that triggers it, its effect and how to \
+verify or fix it. Do not invent; if nothing looks risky, say so.
 
 ## Qué probar
-A short checklist of checks that would validate it: commands, scenarios, and what result to expect.
+A checklist of checks that would validate it: steps or command and the expected result, \
+including edge cases and regressions.
 
-Rules: be concrete and brief, no filler, do not repeat the diff, do not mention that you are an \
-AI, and output only the Markdown report.";
+Rules: be thorough and concrete, no filler; length proportional to the commit, do not repeat \
+the diff, do not mention that you are an AI, and output only the Markdown report.";
         let mut d = Data::default();
         d.section("COMMIT", sha, false);
         d.section("SUBJECT DETAILS", subject, false);
@@ -840,6 +845,8 @@ mod tests {
         );
         assert!(e.text.contains("## Posibles bugs"), "{}", e.text);
         assert!(e.text.contains("## Qué probar"), "{}", e.text);
+        assert!(e.text.contains("thorough"), "{}", e.text);
+        assert!(!e.text.contains("be concrete and brief"), "{}", e.text);
         let s = PromptBuilder::summarize("d", SummaryStyle::PullRequest);
         assert!(s.text.contains("pull request description"));
     }

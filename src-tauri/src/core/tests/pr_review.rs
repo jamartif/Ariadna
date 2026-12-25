@@ -319,6 +319,10 @@ impl FakeLlm {
     }
 }
 
+/// Resumen de la síntesis válida que devuelve el doble LLM.
+const SINTESIS_RESUMEN: &str = "La revisión resume el cambio de la PR.";
+const SINTESIS_JSON: &str = r#"{"schemaVersion":1,"summary":"La revisión resume el cambio de la PR.","riskLevel":"low","intentMatches":"yes","intentNotes":"Cumple lo declarado.","walkthroughGroups":[],"missingTests":[],"highlights":[]}"#;
+
 /// JSON de `file-review` válido para las rutas `### ` que aparecen en el prompt, con un
 /// comentario anclado en la línea 1 (añadida) por fichero.
 fn json_desde_prompt(prompt: &str) -> String {
@@ -353,6 +357,9 @@ impl LlmBackend for FakeLlm {
             if let Some(error) = &self.error {
                 return Err(error.clone());
             }
+        }
+        if req.prompt.contains("AriadnaReviewSynthesis") {
+            return Ok(SINTESIS_JSON.into());
         }
         if self.fuera_de_rango.load(Ordering::Relaxed) {
             return Ok(r#"{"schemaVersion":1,"files":[{"path":"src/f00.rs","walkthrough":"cambia","changeKind":"fix","comments":[{"side":"new","startLine":999,"endLine":999,"category":"bug","severity":"major","title":"linea inventada","body":"el modelo se fue","confidence":0.9}]}]}"#.into());
@@ -483,7 +490,7 @@ async fn doce_ficheros_producen_informe_con_resumen_y_comentarios_anclados() {
     assert_eq!(report.backend, "cli:codex");
     assert_eq!(report.pr_id, 5);
     assert_eq!(report.source_commit, "abc123");
-    assert!(!report.synthesis.summary.is_empty());
+    assert_eq!(report.synthesis.summary, SINTESIS_RESUMEN);
     assert_eq!(report.files.len(), 12, "walkthrough de los 12 ficheros");
     assert!(report
         .files

@@ -177,8 +177,18 @@
         <div class="sub">
           <p class="sh">{t('pr.aiReview.missingTests')}</p>
           <ul>
-            {#each r.synthesis.missingTests as m (m.area)}
+            {#each r.synthesis.missingTests as m, i (i)}
               <li><span class="name">{m.area}</span> <span class="muted">{m.why}</span></li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+      {#if r.synthesis.highlights.length > 0}
+        <div class="sub" data-testid="pr-ai-review-highlights">
+          <p class="sh">{t('pr.aiReview.highlights')}</p>
+          <ul>
+            {#each r.synthesis.highlights as h, i (i)}
+              <li>{h}</li>
             {/each}
           </ul>
         </div>
@@ -197,7 +207,7 @@
               <li data-testid="pr-ai-review-file">
                 <span class="mono path">{f.path}</span>
                 {#if f.additions !== null}<span class="add">+{f.additions}</span><span class="del">−{f.deletions ?? 0}</span>{/if}
-                <span class="muted">{f.walkthrough}</span>
+                <span class="muted walk">{f.walkthrough}</span>
               </li>
             {/each}
           </ul>
@@ -381,6 +391,10 @@
   }
   .wgroup .path {
     font-weight: 550;
+  }
+  .wgroup .walk {
+    flex-basis: 100%;
+    white-space: pre-line;
   }
   .add {
     color: var(--success);

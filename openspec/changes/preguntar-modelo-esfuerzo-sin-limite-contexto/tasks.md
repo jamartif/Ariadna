@@ -44,7 +44,7 @@
   
   Verifica con `cargo test -p ariadna-app`.
 
-- [ ] 1.3 Hacer detallados el informe de commit y el de revisión
+- [x] 1.3 Hacer detallados el informe de commit y el de revisión
   Objetivo: que ambos informes expliquen a fondo lo que cambia. No cambies la forma de `ReviewReport`, `AiReviewReport` ni `AiCommitReport`. Conserva en todos los prompts las reglas de contenido no fiable y de no inventar.
   
   1. Informe de commit, `crates/ariadna-ai/src/prompt.rs`, `PromptBuilder::explain`. Conserva los cuatro encabezados exactos, su orden y el español. Cambia lo que se pide:

@@ -3,7 +3,7 @@
 //!
 //! Flujo: excluir sensibles/ignorados → filtrar por `max_files` priorizando
 //! código → trocear → revisar bloque a bloque (validando, anclando y
-//! deduplicando) → síntesis opcional → componer el [`ReviewReport`]. Cada paso
+//! deduplicando) → síntesis → componer el [`ReviewReport`]. Cada paso
 //! comprueba el token de cancelación: al cancelar a mitad se devuelve el
 //! informe **parcial** (`partial: true`) con lo ya validado, nunca un error.
 //!
@@ -438,16 +438,19 @@ pub async fn run(
         });
     }
 
-    // --- 5. Síntesis opcional (§3.4 paso 7) ---------------------------------------
+    // --- 5. Síntesis (§3.4 paso 7) ------------------------------------------------
     let mut sintesis = sintesis_por_defecto(&ctx);
     let mut parcial = cancelado || bloques_fallidos > 0;
     let mut sintesis_fallida = false;
-    if !cancelado && total > 1 {
+    if !cancelado && total > 0 {
         progress.phase(Phase::Synthesis);
         let synthesis_schema = serde_json::from_str(schema_str(Schema::ReviewSynthesis)).ok();
+        // La ruta de un fichero sensible no se envía al modelo ni en la síntesis;
+        // el informe final sí conserva su walkthrough omitido.
         let lista: Vec<FileWalkthrough> = ctx
             .files
             .iter()
+            .filter(|f| !is_sensitive_path(&f.change.path))
             .filter_map(|f| walkthroughs.get(&f.change.path).cloned())
             .collect();
         let user = prompts.synthesis_user(&meta, &lista, &comentarios);
@@ -1029,7 +1032,7 @@ fn fallido(path: &str) -> FileWalkthrough {
 }
 
 /// Fusiona el walkthrough de un fichero partido en varios bloques: suma los
-/// comentarios y se queda con el peor estado.
+/// comentarios, se queda con el peor estado y une los textos distintos en orden.
 fn fusionar_walkthrough(map: &mut HashMap<String, FileWalkthrough>, nuevo: FileWalkthrough) {
     match map.remove(&nuevo.path) {
         None => {
@@ -1045,8 +1048,10 @@ fn fusionar_walkthrough(map: &mut HashMap<String, FileWalkthrough>, nuevo: FileW
             };
             let walkthrough = if previo.walkthrough.is_empty() {
                 nuevo.walkthrough
-            } else {
+            } else if nuevo.walkthrough.is_empty() || nuevo.walkthrough == previo.walkthrough {
                 previo.walkthrough
+            } else {
+                format!("{}\n\n{}", previo.walkthrough, nuevo.walkthrough)
             };
             map.insert(
                 nuevo.path.clone(),
@@ -1063,8 +1068,8 @@ fn fusionar_walkthrough(map: &mut HashMap<String, FileWalkthrough>, nuevo: FileW
     }
 }
 
-/// Síntesis de reserva cuando no hay llamada de síntesis (contexto en un solo
-/// bloque, §3.4 paso 7) o esta falló.
+/// Síntesis de reserva cuando no hay llamada de síntesis (sin bloques revisables,
+/// §3.4 paso 7) o esta falló.
 fn sintesis_por_defecto(ctx: &ReviewContext) -> Synthesis {
     Synthesis {
         summary: format!("{} ({} ficheros cambiados)", ctx.title, ctx.files.len()),
@@ -1182,7 +1187,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    use crate::model::CheckVerdictStatus;
+    use crate::model::{ChangeKind, CheckVerdictStatus};
     use ariadna_ai::ProviderId;
     use ariadna_hosting::{CheckStatus, FileStatus, PrFileChange};
 
@@ -1245,6 +1250,10 @@ mod tests {
             options: opciones,
         }
     }
+
+    /// Resumen de la síntesis válida que devuelven los backends falsos.
+    const SINTESIS_RESUMEN: &str = "Síntesis del modelo para la revisión.";
+    const SINTESIS_JSON: &str = r#"{"schemaVersion":1,"summary":"Síntesis del modelo para la revisión.","riskLevel":"low","intentMatches":"yes","intentNotes":"Cumple lo declarado.","walkthroughGroups":[],"missingTests":[],"highlights":["Punto destacado"]}"#;
 
     /// JSON de `file-review` válido para las rutas `### ` que aparecen en el
     /// prompt, con un comentario anclado en la línea 1 (añadida).
@@ -1321,6 +1330,9 @@ mod tests {
                     return Err(e.clone());
                 }
             }
+            if req.prompt.contains("AriadnaReviewSynthesis") {
+                return Ok(SINTESIS_JSON.into());
+            }
             if n <= self.fallar_primeras {
                 return Ok("esto desde luego no es JSON valido".into());
             }
@@ -1368,6 +1380,9 @@ mod tests {
             };
             tokio::time::sleep(espera).await;
             self.en_curso.fetch_sub(1, Ordering::SeqCst);
+            if req.prompt.contains("AriadnaReviewSynthesis") {
+                return Ok(SINTESIS_JSON.into());
+            }
             Ok(json_desde_prompt(&req.prompt))
         }
     }
@@ -2271,8 +2286,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn la_sintesis_se_pide_solo_si_hubo_varios_bloques() {
-        // Con varios bloques hay llamada extra de síntesis.
+    async fn la_sintesis_se_pide_con_uno_y_varios_bloques() {
+        // Con varios bloques hay una llamada de síntesis.
         let files: Vec<FilePatch> = (0..12).map(|i| grande(i, 400)).collect();
         let opciones = ReviewOptions {
             max_input_tokens_per_call: 2_000,
@@ -2286,16 +2301,19 @@ mod tests {
             .await
             .expect("informe");
         let prompts = backend.prompts();
-        assert!(
-            prompts.iter().any(|p| p.contains("AriadnaReviewSynthesis")),
-            "hay llamada de síntesis"
+        assert_eq!(
+            prompts
+                .iter()
+                .filter(|p| p.contains("AriadnaReviewSynthesis"))
+                .count(),
+            1,
+            "hay una llamada de síntesis"
         );
         assert!(informe.stats.chunks > 1);
-        // La síntesis del backend falso no es JSON de síntesis: cae en la de
-        // reserva y el informe queda parcial.
-        assert!(informe.partial);
+        assert_eq!(informe.synthesis.summary, SINTESIS_RESUMEN);
+        assert!(!informe.partial);
 
-        // Con un solo bloque no hay llamada de síntesis (§3.4 paso 7).
+        // Con un solo bloque también se pide la síntesis (§3.4 paso 7).
         let files1: Vec<FilePatch> = (0..2).map(|i| grande(i, 20)).collect();
         let ctx1 = contexto(files1, ReviewOptions::default());
         let cancel1 = sin_politicas();
@@ -2304,12 +2322,109 @@ mod tests {
         let informe1 = run(ctx1, &backend1, &registro1, &cancel1)
             .await
             .expect("informe");
-        assert!(backend1
-            .prompts()
-            .iter()
-            .all(|p| !p.contains("AriadnaReviewSynthesis")));
+        assert_eq!(
+            backend1
+                .prompts()
+                .iter()
+                .filter(|p| p.contains("AriadnaReviewSynthesis"))
+                .count(),
+            1,
+            "también hay una llamada de síntesis con un solo bloque"
+        );
+        assert_eq!(informe1.stats.chunks, 1);
+        assert_eq!(informe1.synthesis.summary, SINTESIS_RESUMEN);
         assert!(!informe1.partial);
-        assert!(informe1.synthesis.summary.contains("Añade el módulo X"));
+    }
+
+    #[tokio::test]
+    async fn una_sintesis_invalida_con_un_bloque_deja_el_informe_parcial() {
+        struct SintesisInvalida;
+        #[async_trait]
+        impl LlmBackend for SintesisInvalida {
+            async fn complete_raw(&self, req: LlmRequest) -> Result<String, AiError> {
+                if req.prompt.contains("AriadnaReviewSynthesis") {
+                    Ok("esto no es JSON de síntesis".into())
+                } else {
+                    Ok(json_desde_prompt(&req.prompt))
+                }
+            }
+        }
+
+        let ctx = contexto(vec![grande(0, 20)], ReviewOptions::default());
+        let cancel = sin_politicas();
+        let informe = run(ctx, &SintesisInvalida, &Registro::default(), &cancel)
+            .await
+            .expect("informe");
+
+        assert!(informe.partial);
+        assert!(informe
+            .partial_reason
+            .as_deref()
+            .is_some_and(|m| m.contains("síntesis final")));
+        assert_eq!(informe.stats.chunks, 1);
+        assert_eq!(informe.files.len(), 1);
+        assert_eq!(informe.files[0].status, WalkthroughStatus::Ok);
+        assert_eq!(informe.comments.len(), 1);
+        assert_eq!(
+            informe.synthesis.summary,
+            "Añade el módulo X (1 ficheros cambiados)"
+        );
+    }
+
+    #[tokio::test]
+    async fn sin_ficheros_revisables_no_se_llama_al_modelo() {
+        let ctx = contexto(vec![], ReviewOptions::default());
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let informe = run(ctx, &backend, &Registro::default(), &cancel)
+            .await
+            .expect("informe");
+        assert_eq!(backend.llamadas(), 0);
+        assert_eq!(informe.stats.chunks, 0);
+        assert!(!informe.partial);
+
+        // Solo un fichero sensible: tampoco hay bloques ni síntesis.
+        let patch = "--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-old\n+NUEVO=1\n";
+        let files = vec![fichero(".env", patch)];
+        let ctx = contexto(files, ReviewOptions::default());
+        let cancel = sin_politicas();
+        let backend = FakeBackend::nuevo(&cancel);
+        let informe = run(ctx, &backend, &Registro::default(), &cancel)
+            .await
+            .expect("informe");
+        assert_eq!(backend.llamadas(), 0);
+        assert_eq!(informe.stats.chunks, 0);
+        assert!(!informe.partial);
+    }
+
+    #[test]
+    fn fusionar_walkthrough_une_textos_distintos_en_orden_y_deja_uno_si_son_iguales() {
+        fn w(texto: &str) -> FileWalkthrough {
+            FileWalkthrough {
+                path: "src/a.rs".into(),
+                walkthrough: texto.into(),
+                change_kind: Some(ChangeKind::Feature),
+                status: WalkthroughStatus::Ok,
+                comments_count: 1,
+                omitted_reason: None,
+            }
+        }
+
+        let mut distintos = HashMap::new();
+        fusionar_walkthrough(&mut distintos, w("primero"));
+        fusionar_walkthrough(&mut distintos, w("segundo"));
+        let fusionado = distintos.get("src/a.rs").expect("walkthrough");
+        assert_eq!(fusionado.walkthrough, "primero\n\nsegundo");
+        assert_eq!(fusionado.comments_count, 2);
+        assert_eq!(fusionado.status, WalkthroughStatus::Ok);
+
+        let mut iguales = HashMap::new();
+        fusionar_walkthrough(&mut iguales, w("igual"));
+        fusionar_walkthrough(&mut iguales, w("igual"));
+        let fusionado = iguales.get("src/a.rs").expect("walkthrough");
+        assert_eq!(fusionado.walkthrough, "igual");
+        assert_eq!(fusionado.comments_count, 2);
+        assert_eq!(fusionado.status, WalkthroughStatus::Ok);
     }
 
     #[tokio::test]

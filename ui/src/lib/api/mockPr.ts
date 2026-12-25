@@ -302,8 +302,9 @@ const REVIEW_CHECKS: AiReviewCheckVerdict = {
 };
 
 const REVIEW_SYNTHESIS: AiReviewSynthesis = {
-  // Texto plano y funcional, como pide el prompt de síntesis (2-4 frases, sin markdown):
-  // el resumen se pinta en la cabecera y es lo primero que se lee.
+  // Resumen en Markdown sencillo sin encabezados, como pide el prompt de síntesis
+  // (párrafo inicial, lista de cambios y párrafo de impacto y riesgos): se pinta
+  // en la cabecera y es lo primero que se lee.
   summary:
     'Añade la revisión de pull requests con IA: quien revisa puede pedir un informe de la PR y ver, en la misma pantalla, qué cambia, qué riesgo tiene y en qué líneas conviene mirar. El informe se guarda por PR, así que sigue ahí al volver, y se puede cancelar a mitad conservando lo ya revisado. Cumple lo descrito en el plan salvo los builds y estados de la PR, que quedan para la fase siguiente.',
   riskLevel: 'medium',

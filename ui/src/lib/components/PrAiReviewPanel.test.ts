@@ -102,6 +102,7 @@ describe('Revisar con IA: panel del informe (alpha.18)', () => {
     // walkthrough técnico.
     const sum = screen.getByTestId('pr-ai-review-summary');
     expect(sum).toHaveTextContent('quien revisa puede pedir un informe de la PR');
+    expect(screen.getByTestId('pr-ai-review-highlights')).toHaveTextContent('La validación de anclas evita comentarios');
     expect(sum.closest('details')).toBeNull();
     expect((header.compareDocumentPosition(sum) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
     const walk = screen.getByTestId('pr-ai-review-walkthrough');

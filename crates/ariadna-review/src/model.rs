@@ -116,7 +116,7 @@ pub enum CheckVerdictStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Synthesis {
-    /// Resumen en Markdown de qué hace la PR y por qué (≤ 1500 según el esquema).
+    /// Resumen en Markdown de qué hace la PR y por qué (≤ 6000 según el esquema).
     pub summary: String,
     pub risk_level: RiskLevel,
     pub intent_matches: IntentMatch,
@@ -155,7 +155,7 @@ pub struct MissingTest {
 #[serde(rename_all = "camelCase")]
 pub struct FileWalkthrough {
     pub path: String,
-    /// Una o dos frases; vacío si el fichero se omitió o falló.
+    /// Explicación detallada en texto plano; vacío si el fichero se omitió o falló.
     pub walkthrough: String,
     pub change_kind: Option<ChangeKind>,
     pub status: WalkthroughStatus,
