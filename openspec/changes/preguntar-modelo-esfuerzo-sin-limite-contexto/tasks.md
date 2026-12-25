@@ -33,7 +33,7 @@
   4. `src-tauri/src/tauri_layer.rs`: `ai_commit_report` recibe `selection: Option<AiRunSelection>` y lo reenvía.
   5. `src-tauri/src/core/pr_review_ops.rs`, `ai_review_inner`:
      - Mira primero el backend con `svc.snapshot_with(rule).profile().review.backend`. Si es `Cli`, usa `snapshot_for_run(rule, options.selection.as_ref())`. Si es HTTP, usa `snapshot_for_run(rule, None)`. Aplica lo mismo en las dos relecturas tras el consentimiento. La validación debe ocurrir antes de descargar la PR.
-     - HTTP: tras `selected_http_endpoint`, si la selección trae modelo no vacío, valídalo igual (`INVALID_MODEL`) y sustituye `endpoint.model` solo en la copia local; sin modelo, conserva el del endpoint. Pasa el esfuerzo con `EndpointConfig::with_effort`. No cambies la clave de consentimiento.
+     - HTTP: tras `selected_http_endpoint`, si la selección trae modelo no vacío, valídalo igual (`INVALID_MODEL`) y sustituye `endpoint.model` solo en la copia local; sin modelo, conserva el del endpoint. La validación del modelo HTTP también debe hacerse antes de descargar la PR. Pasa el esfuerzo con `EndpointConfig::with_effort`. No cambies la clave de consentimiento.
      - CLI: `review_cli_backend` recibe el esfuerzo y usa `provider_with`.
      - `ReviewOptions`: no asignes `max_input_tokens_per_call` (vale el 14 000 de `ReviewOptions::default()`) y pon `max_total_input_tokens: u32::MAX`. Conserva `max_files` y `max_concurrency` del perfil. No cambies `crates/ariadna-review`.
   6. Los demás flujos (mensaje de commit, descripción de PR, conflictos) no cambian y conservan su tope.
@@ -45,7 +45,7 @@
   Verifica con `cargo test -p ariadna-app`.
 
 - [ ] 1.3 Preguntar modelo y esfuerzo en la interfaz
-  Objetivo: el informe de commit y la revisión de PR preguntan modelo y esfuerzo antes de empezar. Lee `AGENTS.md`: en iteración, ejecuta solo los tests afectados.
+  Objetivo: el informe de commit y la revisión de PR preguntan modelo y esfuerzo antes de empezar. Si una PR ya tiene un informe guardado y vigente, se muestra sin preguntar. Lee `AGENTS.md`: en iteración, ejecuta solo los tests afectados.
   
   1. Contrato:
      - `types.ts`: `AiEffort = 'low' | 'medium' | 'high'` y `AiRunSelection { provider: string | null; model: string | null; effort: AiEffort | null }`.
@@ -61,14 +61,27 @@
      - Si no hay destino utilizable, oculta el modelo y permite iniciar con `provider: null` y `model: null`: el núcleo devolverá el error correspondiente.
      - Test ids: `ai-run-options`, `ai-run-model`, `ai-run-model-name`, `ai-run-effort`, `ai-run-start`, `ai-run-cancel`. Etiquetas accesibles y estilos con las variables CSS existentes.
   3. `CommitReportDialog.svelte`: no llames a `start()` al montar. Muestra primero `AiRunOptions` (kind `report`; cancelar cierra el diálogo). Al confirmar, `start(selection)`. En error, «Reintentar» vuelve a la pregunta. Elimina `contextLimit`, `nextLimit`, `MAX_CONTEXT_BYTES`, `formatBytes`, `retryWithMoreContext`, el aviso y el botón de más contexto, y las claves `report.tooLargeHint` y `report.moreContext` en los dos idiomas.
-  4. `stores/prReview.svelte.ts`: añade `askingFor = $state<number | null>(null)`, `ask(prId)` (no hace nada si está `running`; borra `error` y fija `askingFor`) y `cancelAsk()`. `start(prId, sourceCommit, selection)` pone `askingFor` a `null` e incluye `selection` en las opciones. `release()` también lo limpia.
-  5. `PrAiReviewButton.svelte`: `go()` llama a `review.ask(d.id)` en vez de `start`, y después a `pr.setView('aiReview')`; con informe vigente solo cambia de vista. `PrAiReviewPanel.svelte`: si `review.askingFor === d?.id` y no está en curso, muestra `AiRunOptions` (kind `review`) arriba del panel; confirmar llama a `review.start(d.id, d.sourceCommit, selection)` y cancelar a `cancelAsk()`. «Reintentar» y «Volver a revisar» llaman a `review.ask(d.id)`. Oculta el estado vacío mientras se pregunta.
-  6. Textos nuevos en `es.screens.ts` y `en.screens.ts` con prefijo `ai.run.`.
+  4. `stores/prReview.svelte.ts`:
+     - Añade `askingFor = $state<number | null>(null)`, `ask(prId)` (no hace nada si está `running`; borra `error` y fija `askingFor`) y `cancelAsk()`. `start(prId, sourceCommit, selection)` pone `askingFor` a `null` e incluye `selection` en las opciones. `release()` también lo limpia.
+     - Haz que la carga en curso se pueda esperar: guarda en un campo privado no reactivo `pending: Promise<void> | null` la promesa de la petición. `load(prId)` conserva sus condiciones actuales (`disposed`, ya cargada), pero, si `loading` es `true`, devuelve `pending` en vez de resolver al momento. `loading` debe pasar a `true` de forma síncrona al llamar a `load`, como hoy: el `$effect` del panel lo usa para no duplicar la petición.
+     - Añade `async openOrAsk(pr: PullRequestsController): Promise<void>` (importa el tipo con `import type`), con estos pasos:
+       a. Toma `prId = pr.detail?.id`. Si no hay detalle, o el controlador está `running` o `disposed`, termina.
+       b. Si `!loadedFor(prId)`: si `loading`, espera a `pending` (puede ser la carga de otra PR); si sigue sin estar cargada, `await this.load(prId)`; si aún no lo está, termina sin preguntar, porque la carga falló y `error` ya se muestra.
+       c. Vuelve a leer `pr.detail`. Si `disposed` o su id ya no es `prId` (el usuario cambió de PR o se hibernó la pestaña), termina.
+       d. Llama a `track(detail.sourceCommit)` y llama a `ask(prId)` solo si `report?.prId !== prId` o `stale`.
+  5. `PrAiReviewButton.svelte`: `go()` llama primero a `pr.setView('aiReview')` y después a `void review.openOrAsk(pr)`. No decidas en el botón con `r`: puede ser `null` solo porque el informe no se ha cargado. No pongas lógica posterior a un `await` en el componente: el botón del estado vacío se desmonta durante la carga.
+  6. `PrAiReviewPanel.svelte`: si `review.askingFor === d?.id` y no está en curso, muestra `AiRunOptions` (kind `review`) arriba del panel; confirmar llama a `review.start(d.id, d.sourceCommit, selection)` y cancelar a `cancelAsk()`. «Volver a revisar» llama a `review.ask(d.id)`. «Reintentar» de `PrError` llama a `review.dismissError()` y a `review.openOrAsk(pr)`: así un fallo al cargar el informe reintenta la carga y un fallo de la revisión vuelve a preguntar. Oculta el estado vacío mientras se pregunta. No cambies el `$effect` que carga el informe.
+  7. Textos nuevos en `es.screens.ts` y `en.screens.ts` con prefijo `ai.run.`.
   
   Tests:
   - Reescribe `CommitReportDialog.test.ts`: al abrir se pregunta y `aiCommitReport` no se ha llamado; al elegir `opus` y esfuerzo alto se llama con `{ provider: 'claude', model: 'opus', effort: 'high' }`; un modelo no válido desactiva el inicio; tras un error (`ai-quota`), «Reintentar» vuelve a preguntar.
   - `HistoryPanel.test.ts`: pulsa `ai-run-start` antes de esperar el informe.
-  - `PrAiReviewPanel.test.ts`: en los tres tests que lanzan la revisión, pulsa `ai-run-start` tras el botón. Añade: pulsar el botón no llama a `aiReviewPullRequest`; cancelar vuelve al estado vacío; la selección llega en las opciones; con un endpoint HTTP activo aparece su modelo y `provider` es `null`.
+  - `PrAiReviewPanel.test.ts`: en los tres tests que lanzan la revisión, tras el botón espera `ai-run-start` con `findByTestId` (aparece al acabar la carga) y púlsalo. Añade: pulsar el botón no llama a `aiReviewPullRequest`; cancelar vuelve al estado vacío; la selección llega en las opciones; con un endpoint HTTP activo aparece su modelo y `provider` es `null`.
+  - `PrAiReviewPanel.test.ts`, informe guardado y no cargado. Genera el informe llamando directamente a `ctx.api.aiReviewPullRequest(ctx.tab.id, 101, …)`, que lo guarda en el mock sin pasar por el store, y comprueba que `aiReviewOf(ctx.tab).loadedFor(101)` es `false`. Sustituye `ctx.api.aiReviewGet` con `vi.spyOn` por una promesa que resuelve el test, y restaura los espías al acabar. Casos:
+    a. Informe vigente: al pulsar `pr-ai-review-button` la vista es `aiReview` y `ai-run-options` no existe mientras la carga está pendiente; al resolverla aparece `pr-ai-review-header`, `ai-run-options` sigue sin existir, `askingFor` es `null` y no hay otra llamada a `aiReviewPullRequest`.
+    b. Igual que (a), pero con `review.load(101)` ya iniciado antes de pulsar: `aiReviewGet` se llama una sola vez y no se pregunta.
+    c. Informe obsoleto: `aiReviewGet` devuelve el informe con otro `sourceCommit`; al resolverse aparece `ai-run-options`.
+    d. Fallo de carga, sin renderizar el panel: crea el contexto con `prTab({ url: AZ })`, llama a `ctx.pr.select(101)`, espera el detalle y haz que `aiReviewGet` rechace. Tras `await review.openOrAsk(ctx.pr)`, `askingFor` es `null` y `error` no es `null`.
   
   Verifica desde `ui/` con `npm run check` y `npx vitest run` de esos archivos con `--pool=forks`.
 

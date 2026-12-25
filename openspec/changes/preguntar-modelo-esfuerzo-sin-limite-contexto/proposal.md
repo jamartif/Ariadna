@@ -6,12 +6,14 @@ Comportamiento actual:
 
 - **Informe de un commit** (`ai_report_inner`, en `src-tauri/src/core/ai.rs`): recorta el diff a `max_context_bytes` (100 000 bytes por defecto) con `clamp_patch` y después valida el prompt completo contra el mismo tope, así que puede acabar en `AI_CONTEXT_TOO_LARGE`. `CommitReportDialog.svelte` lanza la petición nada más abrirse y, si falla por tamaño, ofrece subir el ajuste global.
 - **Revisión de PR** (`ai_review_inner`, en `src-tauri/src/core/pr_review_ops.rs`): usa `max_input_tokens_per_call` (14 000) y `max_total_input_tokens` (400 000) del perfil. Si se supera el total, `crates/ariadna-review/src/pipeline.rs` devuelve `AI_REVIEW_TOO_LARGE`. Con un CLI, cada llamada se valida además contra `max_context_bytes`.
+- **Botón «Revisar con IA»** (`PrAiReviewButton.svelte`): decide si lanza la revisión mirando solo el informe que ya está en memoria. El informe guardado se carga al montar `PrAiReviewPanel.svelte` o `PrFiles.svelte`. Si no se ha abierto antes ninguna de esas vistas, el botón lanza otra revisión aunque haya un informe vigente guardado.
 - **Modelo**: sale de Ajustes, por proveedor o por endpoint HTTP. No se pregunta al lanzar.
 - **Esfuerzo**: no existe en ninguna parte del código.
 
 ## What Changes
 
 - Antes de generar el informe de un commit o de revisar una PR (también al reintentar o volver a revisar), la interfaz pregunta modelo y esfuerzo. El modelo viene preseleccionado con el de Ajustes; el esfuerzo, con «El del modelo (por defecto)». Los niveles son bajo, medio y alto.
+- Al pulsar el botón de una PR, la interfaz abre «Revisión IA», espera a que se cargue el informe guardado y solo pregunta si no hay informe o está obsoleto. Si la carga falla, muestra el error y no pregunta.
 - La elección vale solo para esa ejecución y no modifica Ajustes.
 - El esfuerzo se traduce a la opción de cada CLI o API. Sin esfuerzo elegido no se envía ningún parámetro nuevo.
 - En estos dos análisis deja de aplicarse `max_context_bytes`, y en la revisión de PR deja de haber tope total de tokens de entrada.

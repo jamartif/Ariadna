@@ -35,10 +35,31 @@ La aplicación SHALL preguntar el modelo y el esfuerzo antes de cada informe de 
 - **WHEN** el usuario escribe un nombre de modelo con caracteres no permitidos
 - **THEN** se muestra el error y no se puede confirmar
 
+### Requirement: Informe guardado antes de preguntar
+
+Al pulsar el botón de revisión de una pull request, la aplicación SHALL comprobar si hay un informe guardado antes de preguntar modelo y esfuerzo. MUST NOT preguntar si el informe corresponde al commit actual de la pull request, ni mientras no se sepa si existe.
+
 #### Scenario: Informe vigente
 
 - **WHEN** el usuario pulsa el botón de una pull request cuyo informe corresponde a su commit actual
 - **THEN** se muestra el informe sin preguntar nada
+
+#### Scenario: Informe vigente guardado y aún no cargado
+
+- **WHEN** el usuario reabre la aplicación y pulsa el botón de una pull request con un informe guardado de su commit actual, sin haber entrado antes en «Revisión IA»
+- **THEN** se abre «Revisión IA» y se muestra el informe al terminar la carga
+- **THEN** no se preguntan modelo ni esfuerzo en ningún momento
+
+#### Scenario: Informe guardado obsoleto
+
+- **WHEN** el informe guardado corresponde a un commit anterior de la pull request
+- **THEN** al terminar la carga se preguntan el modelo y el esfuerzo
+
+#### Scenario: Fallo al cargar el informe guardado
+
+- **WHEN** no se puede comprobar si hay un informe guardado
+- **THEN** se muestra el error con la opción de reintentar
+- **THEN** no se preguntan modelo ni esfuerzo
 
 ### Requirement: La elección se aplica solo a esa ejecución
 

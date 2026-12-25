@@ -10,6 +10,8 @@ El informe de commit siempre usa un CLI (Claude, Codex o Copilot) a través del 
 4. **El troceo interno se mantiene en 14 000 tokens.** No limita cuánto se revisa: es el tamaño que el `CHANGELOG` (#81) fijó para no agotar los 180 s por llamada. Descartado: mandar la PR entera en una sola llamada.
 5. **Tres niveles de esfuerzo más «por defecto».** Bajo, medio y alto son los comunes a los tres CLI y a las dos API. Por defecto no se envía nada, para no romper modelos que no admiten el parámetro.
 6. **La pregunta de la PR va dentro del panel «Revisión IA».** El store guarda `askingFor` y los cuatro puntos de lanzamiento (botón, estado vacío, reintentar y volver a revisar) pasan por él. El informe de commit usa el mismo componente dentro de su diálogo.
+7. **Primero se carga el informe guardado y después se decide si preguntar.** El botón cambia a la vista «Revisión IA» y llama a `review.openOrAsk(pr)`, que espera la carga (también una ya iniciada por el panel o por `PrFiles`) y solo pregunta si no hay informe o está obsoleto. La lógica vive en el store y no en el botón, porque el botón del estado vacío se desmonta mientras se carga. Descartado: preguntar enseguida y retirar la pregunta al llegar el informe, porque invita a pagar otra revisión.
+8. **Si la carga falla, no se pregunta.** `ai_review_get` consulta el proveedor y puede fallar por red; en ese caso no se sabe si hay informe. Se muestra el error, y «Reintentar» repite el mismo camino: cargar y, si procede, preguntar.
 
 ## Traducción del esfuerzo
 
@@ -28,3 +30,4 @@ El informe de commit siempre usa un CLI (Claude, Codex o Copilot) a través del 
 - **Tiempo máximo.** El informe sigue limitado a 120 s, y la revisión a 180 s por llamada con CLI y 120 s con HTTP. Esfuerzo alto y mucho contexto aumentan la probabilidad de agotarlo.
 - **Salida HTTP.** `maxOutputTokens` del endpoint (8 192 en los preajustes) no cambia; un esfuerzo alto puede consumir parte de ese margen.
 - **Shim `.cmd` de Windows.** Solo admite argumentos de una lista constante. Se añaden los del esfuerzo; elegir un modelo por esa vía ya falla hoy y seguirá fallando.
+- **Espera al pulsar el botón.** Si el informe no está en memoria, la pregunta aparece cuando termina la carga, que puede requerir una consulta al proveedor de la PR.
