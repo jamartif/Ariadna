@@ -130,7 +130,7 @@
   
   Verifica desde `ui/` con `npm run check` y `npx vitest run` de esos archivos con `--pool=forks`.
 
-- [ ] 1.5 Retirar los topes de tokens de Ajustes y del contrato, y actualizar la documentación
+- [x] 1.5 Retirar los topes de tokens de Ajustes y del contrato, y actualizar la documentación
   Objetivo: eliminar la configuración que ya no se usa. Conserva `maxContextBytes`, `maxFiles` y `concurrency`.
   
   1. `crates/ariadna-ai/src/models.rs`: quita `max_input_tokens_per_call` y `max_total_input_tokens` de `ReviewSettings`, de su `Default` y de `sanitize`. No añadas `deny_unknown_fields`: los JSON antiguos deben seguir cargando. No toques los campos del mismo nombre de `ReviewOptions` en `crates/ariadna-review`, que son internos.

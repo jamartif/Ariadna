@@ -7,6 +7,28 @@ usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [Sin publicar]
 
+### Añadido
+- **Modelo y esfuerzo al analizar con IA**: antes de generar el informe de un commit o revisar
+  una pull request, Ariadna pregunta modelo y esfuerzo (bajo, medio o alto). La elección vale
+  solo para esa ejecución y no cambia Ajustes; si la PR ya tiene un informe guardado vigente,
+  se muestra sin preguntar.
+
+### Cambiado
+- **Sin topes de tokens en los análisis con IA**: el informe de un commit y la revisión de PR
+  dejan de aplicar `maxContextBytes`, y desaparecen de Ajustes «Tokens de entrada por llamada»
+  y «Tokens de entrada totales». La revisión sigue troceando en bloques internos y conserva el
+  máximo de ficheros y la concurrencia. `ReviewSettings` pierde `maxInputTokensPerCall` y
+  `maxTotalInputTokens`, y `AiCommitReport` pierde `truncated`; los `ai-settings.json` antiguos
+  se siguen leyendo.
+- **Informes de IA más detallados**: el informe de un commit explica por áreas qué cambia,
+  riesgos, posibles bugs y qué probar; la revisión de PR pide siempre la síntesis (también con
+  un solo bloque), amplía el resumen a 6000 caracteres y la explicación de cada fichero a 4000
+  por bloque, y muestra los puntos destacados.
+
+### Corregido
+- **Carga del informe guardado de una PR**: si `ai_review_get` falla, el panel ya no repite la
+  carga sin fin ni reaparece el aviso descartado; «Reintentar» repite lo que falló.
+
 ## [0.1.0-alpha.20] - 2026-12-03
 
 **Respecto a `v0.1.0-alpha.19`:** la revisión de pull requests con IA paraleliza los bloques para

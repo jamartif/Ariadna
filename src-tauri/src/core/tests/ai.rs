@@ -1522,13 +1522,11 @@ async fn el_informe_de_commit_no_aplica_el_tope_de_contexto() {
     )
     .await;
 
-    let report = ai
-        .env
+    ai.env
         .core
         .ai_commit_report(&ai.tab, sha, None)
         .await
         .unwrap();
-    assert!(!report.truncated);
     let stdin = ai.stdin();
     assert!(stdin.contains("PRIMERA_LINEA_DEL_DIFF"), "falta el inicio");
     assert!(stdin.contains("ULTIMA_LINEA_DEL_DIFF"), "falta el final");

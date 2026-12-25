@@ -700,7 +700,8 @@ pub struct AiState {
     pub profile: AiProfileInfo,
     pub choice: ProviderChoice,
     pub providers: Vec<AiProviderState>,
-    /// Tope de bytes de contexto que se envía a la IA (lo usa el informe de cambios).
+    /// Tope de bytes de contexto del mensaje de commit, la descripción de PR y la resolución
+    /// de conflictos. El informe de un commit y la revisión de PR no usan este tope.
     pub max_context_bytes: usize,
     pub review: ReviewSettings,
 }
@@ -734,7 +735,8 @@ pub struct AiSettingsPatch {
     pub model: Option<ModelPatch>,
     /// Aislar (o no) el login del perfil activo por proveedor.
     pub isolated: Option<bool>,
-    /// Tope de bytes de contexto que se manda a la IA (informe de cambios incluido).
+    /// Tope de bytes de contexto del mensaje de commit, la descripción de PR y la resolución
+    /// de conflictos. El informe de un commit y la revisión de PR no usan este tope.
     pub max_context_bytes: Option<usize>,
     /// Configuración completa del backend HTTP de revisión. No contiene claves.
     pub review: Option<ReviewSettings>,
@@ -767,8 +769,6 @@ pub struct AiCommitReport {
     pub provider: String,
     pub command_summary: String,
     pub files_changed: usize,
-    /// `true` si el diff se recortó al tope de contexto.
-    pub truncated: bool,
     pub repo_revision: u64,
 }
 

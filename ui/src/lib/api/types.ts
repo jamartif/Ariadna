@@ -477,8 +477,6 @@ export interface ReviewSettings {
   backend: ReviewBackend;
   endpoints: HttpEndpoint[];
   activeEndpoint: string | null;
-  maxInputTokensPerCall: number;
-  maxTotalInputTokens: number;
   maxFiles: number;
   concurrency: number;
 }
@@ -526,7 +524,7 @@ export interface AiState {
   profile: { name: string; kind: AiProfileKind; isolated: boolean; rule?: string };
   choice: AiChoice;
   providers: ProviderState[];
-  /** Tope de bytes de contexto que se envía a la IA (informe de cambios incluido). */
+  /** Tope de bytes de contexto del mensaje de commit, la descripción de PR y los conflictos. */
   maxContextBytes: number;
   /** Ajustes del backend HTTP de la revisión. */
   review: ReviewSettings;
@@ -587,8 +585,6 @@ export interface AiCommitReport {
   provider: string;
   commandSummary: string;
   filesChanged: number;
-  /** El diff se recortó al tope de contexto de IA. */
-  truncated: boolean;
   repoRevision: number;
 }
 

@@ -507,8 +507,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     backend: 'cli',
     endpoints: [],
     activeEndpoint: null,
-    maxInputTokensPerCall: 14_000,
-    maxTotalInputTokens: 400_000,
     maxFiles: 150,
     concurrency: 3
   };
@@ -836,8 +834,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!active) return { code: 'AI_ENDPOINT_INVALID', message: 'Falta elegir el endpoint HTTP activo.' };
       if (active.backend !== review.backend) return { code: 'AI_ENDPOINT_INVALID', message: 'El backend activo no coincide con el endpoint.' };
     }
-    if (!Number.isInteger(review.maxInputTokensPerCall) || review.maxInputTokensPerCall < 1_000 || review.maxInputTokensPerCall > 200_000) return { code: 'AI_ENDPOINT_INVALID', message: 'El límite de tokens por llamada está fuera de rango.' };
-    if (!Number.isInteger(review.maxTotalInputTokens) || review.maxTotalInputTokens < review.maxInputTokensPerCall || review.maxTotalInputTokens > 2_000_000) return { code: 'AI_ENDPOINT_INVALID', message: 'El límite total de tokens está fuera de rango.' };
     if (!Number.isInteger(review.maxFiles) || review.maxFiles < 1 || review.maxFiles > 500) return { code: 'AI_ENDPOINT_INVALID', message: 'El número máximo de ficheros está fuera de rango.' };
     if (!Number.isInteger(review.concurrency) || review.concurrency < 1 || review.concurrency > 8) return { code: 'AI_ENDPOINT_INVALID', message: 'La concurrencia debe estar entre 1 y 8.' };
     return null;
@@ -2387,7 +2383,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           provider: provider.id,
           commandSummary: `${provider.id} --model ${model} (stdin)`,
           filesChanged: 1,
-          truncated: false,
           repoRevision: r.revision
         };
       } finally {

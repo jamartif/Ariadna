@@ -56,9 +56,6 @@
   /** Límites del contexto de IA, iguales a los del núcleo (`core/ai.rs`). */
   const MIN_CONTEXT_BYTES = 4_000;
   const MAX_CONTEXT_BYTES = 4_000_000;
-  const REVIEW_INPUT_MIN = 1_000;
-  const REVIEW_INPUT_MAX = 200_000;
-  const REVIEW_TOTAL_MAX = 2_000_000;
   const REVIEW_FILES_MAX = 500;
   const REVIEW_CONCURRENCY_MAX = 8;
 
@@ -271,7 +268,7 @@
     selectedEndpoint = active?.id ?? null;
   }
 
-  function updateReviewLimit(field: 'maxInputTokensPerCall' | 'maxTotalInputTokens' | 'maxFiles' | 'concurrency', value: string): void {
+  function updateReviewLimit(field: 'maxFiles' | 'concurrency', value: string): void {
     if (!reviewDraft) return;
     const number = value.trim() === '' ? Number.NaN : Math.trunc(Number(value));
     markReview({ ...reviewDraft, [field]: number });
@@ -303,8 +300,6 @@
       const active = review.activeEndpoint ? review.endpoints.find((endpoint) => endpoint.id === review.activeEndpoint) : null;
       if (!active || active.backend !== review.backend) return t('settings.ai.review.endpointInvalid');
     }
-    if (!Number.isInteger(review.maxInputTokensPerCall) || review.maxInputTokensPerCall < REVIEW_INPUT_MIN || review.maxInputTokensPerCall > REVIEW_INPUT_MAX) return t('settings.ai.review.endpointInvalid');
-    if (!Number.isInteger(review.maxTotalInputTokens) || review.maxTotalInputTokens < review.maxInputTokensPerCall || review.maxTotalInputTokens > REVIEW_TOTAL_MAX) return t('settings.ai.review.endpointInvalid');
     if (!Number.isInteger(review.maxFiles) || review.maxFiles < 1 || review.maxFiles > REVIEW_FILES_MAX) return t('settings.ai.review.endpointInvalid');
     if (!Number.isInteger(review.concurrency) || review.concurrency < 1 || review.concurrency > REVIEW_CONCURRENCY_MAX) return t('settings.ai.review.endpointInvalid');
     return null;
@@ -741,14 +736,6 @@
           {/if}
 
           <div class="grid2 limits">
-            <label class="mini">
-              <span>{t('settings.ai.review.maxInput')}</span>
-              <input class="field" type="number" min={REVIEW_INPUT_MIN} max={REVIEW_INPUT_MAX} value={reviewDraft.maxInputTokensPerCall} onchange={(e) => updateReviewLimit('maxInputTokensPerCall', e.currentTarget.value)} />
-            </label>
-            <label class="mini">
-              <span>{t('settings.ai.review.maxTotal')}</span>
-              <input class="field" type="number" min={REVIEW_INPUT_MIN} max={REVIEW_TOTAL_MAX} value={reviewDraft.maxTotalInputTokens} onchange={(e) => updateReviewLimit('maxTotalInputTokens', e.currentTarget.value)} />
-            </label>
             <label class="mini">
               <span>{t('settings.ai.review.maxFiles')}</span>
               <input class="field" type="number" min={1} max={REVIEW_FILES_MAX} value={reviewDraft.maxFiles} onchange={(e) => updateReviewLimit('maxFiles', e.currentTarget.value)} />

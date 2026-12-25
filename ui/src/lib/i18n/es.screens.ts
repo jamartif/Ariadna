@@ -93,7 +93,6 @@ export const esScreens = {
   'report.close': 'Cerrar',
   'report.generating': 'Generando el informe…',
   'report.retry': 'Reintentar',
-  'report.truncated': 'El diff se recortó al tope de contexto de la IA: el informe cubre solo la parte que cabe.',
   'ai.run.destination': 'Destino',
   'ai.run.noDestination': 'Sin destino utilizable',
   'ai.run.loading': 'Cargando ajustes de IA…',

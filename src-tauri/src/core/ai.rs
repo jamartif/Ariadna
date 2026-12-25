@@ -378,8 +378,9 @@ impl AiService {
             next.profile_mut().isolated = Some(iso);
         }
         if let Some(bytes) = patch.max_context_bytes {
-            // El tope lo usan todos los flujos de IA (informe de cambios incluido). Se acota para
-            // que un valor absurdo no reviente la app ni mande medio repositorio al CLI.
+            // El tope lo usan el mensaje de commit, la descripción de PR y la resolución de
+            // conflictos. Se acota para que un valor absurdo no reviente la app ni mande medio
+            // repositorio al CLI.
             let (min, max) = (MIN_CONTEXT_BYTES, MAX_CONTEXT_BYTES);
             if !(min..=max).contains(&bytes) {
                 return Err(ApiError::new(
@@ -2334,7 +2335,6 @@ impl AppCore {
             provider: suggestion.provider.binary_name().to_owned(),
             command_summary: suggestion.command_summary.clone(),
             files_changed: raw.files_changed,
-            truncated: false,
             repo_revision: revision,
         })
     }

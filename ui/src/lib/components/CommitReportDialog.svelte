@@ -131,9 +131,6 @@
         </div>
       </div>
     {:else if report}
-      {#if report.truncated}
-        <p class="hint" role="note">{t('report.truncated')}</p>
-      {/if}
       <div class="body" data-testid="report-body">
         <MarkdownView source={report.markdown} />
       </div>

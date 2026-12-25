@@ -92,7 +92,6 @@ export const enScreens: Record<keyof typeof esScreens, string> = {
   'report.close': 'Close',
   'report.generating': 'Generating the report…',
   'report.retry': 'Retry',
-  'report.truncated': 'The diff was cut at the AI context limit: the report only covers the part that fits.',
   'ai.run.destination': 'Target',
   'ai.run.noDestination': 'No usable target',
   'ai.run.loading': 'Loading AI settings…',
