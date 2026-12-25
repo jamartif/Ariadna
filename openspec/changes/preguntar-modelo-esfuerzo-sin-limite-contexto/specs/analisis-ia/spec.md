@@ -1,6 +1,6 @@
 ## Purpose
 
-Definir cómo se eligen el modelo y el esfuerzo, y cómo se trata el tamaño del contexto, al generar con IA el informe de cambios de un commit o la revisión de una pull request.
+Definir cómo se eligen el modelo y el esfuerzo, cómo se trata el tamaño del contexto y qué detalle tiene el resultado al generar con IA el informe de cambios de un commit o la revisión de una pull request.
 
 ## ADDED Requirements
 
@@ -109,12 +109,66 @@ El informe de cambios de un commit y la revisión de pull requests SHALL ignorar
 #### Scenario: Archivos sensibles
 
 - **WHEN** el commit o la pull request incluye un archivo sensible
-- **THEN** ese archivo sigue sin enviarse a la IA
+- **THEN** el contenido de ese archivo sigue sin enviarse a la IA
+- **THEN** en la revisión de una pull request tampoco se envía su ruta
 
 #### Scenario: Otras funciones de IA
 
 - **WHEN** se genera un mensaje de commit cuyo contexto supera el «Tamaño de contexto»
 - **THEN** se rechaza con `AI_CONTEXT_TOO_LARGE`, como hasta ahora
+
+### Requirement: Informe de commit detallado
+
+La aplicación SHALL pedir a la IA que el informe de un commit explique todos los cambios relevantes del diff por área, con el comportamiento anterior, el nuevo y los archivos implicados. El informe SHALL conservar las secciones «Qué cambia», «Riesgos y zonas sensibles», «Posibles bugs» y «Qué probar». La petición MUST exigir que no se inventen datos ausentes del diff.
+
+#### Scenario: Commit que toca varias áreas
+
+- **WHEN** se genera el informe de un commit que cambia varias áreas
+- **THEN** se pide a la IA una explicación de cada área, con el antes, el después y sus archivos
+
+#### Scenario: Riesgos, bugs y pruebas
+
+- **WHEN** se genera el informe de un commit
+- **THEN** se pide que cada riesgo o posible bug indique dónde está, cuándo ocurre y qué consecuencia tiene
+- **THEN** se piden pruebas con sus pasos y el resultado esperado
+
+### Requirement: Explicación detallada por fichero y hallazgo
+
+La revisión SHALL pedir, para cada fichero revisado, qué cambia, por qué y a qué afecta, con una extensión proporcional al cambio, y para cada hallazgo el problema, su consecuencia y cómo corregirlo. SHALL admitir hasta 4 000 caracteres de explicación por fichero y bloque. Si un fichero se reparte en varios bloques, SHALL conservar la explicación de todos.
+
+#### Scenario: Explicación extensa
+
+- **WHEN** la IA devuelve para un fichero una explicación de 3 000 caracteres con tildes
+- **THEN** el informe la muestra completa
+
+#### Scenario: Fichero repartido en varios bloques
+
+- **WHEN** un fichero se revisa en dos bloques con explicaciones distintas
+- **THEN** el informe muestra las dos, en el orden de los bloques
+
+### Requirement: Síntesis en toda revisión completada
+
+Toda revisión no cancelada con al menos un bloque válido SHALL pedir una síntesis a la IA, también si la pull request cabe en un solo bloque. La síntesis SHALL incluir un resumen detallado de los cambios y su impacto, el riesgo, el cumplimiento de lo declarado, los tests que faltan y los puntos destacados, y la vista «Revisión IA» SHALL mostrarlos.
+
+#### Scenario: Pull request pequeña
+
+- **WHEN** termina la revisión de una pull request que cabe en un solo bloque
+- **THEN** el informe muestra el resumen redactado por la IA, no solo el título y el número de ficheros
+
+#### Scenario: Puntos destacados
+
+- **WHEN** la síntesis trae puntos destacados
+- **THEN** la vista «Revisión IA» los muestra junto al resumen
+
+#### Scenario: Fallo de la síntesis
+
+- **WHEN** la síntesis falla pero los ficheros se han revisado
+- **THEN** el informe se marca como parcial y conserva las explicaciones y los hallazgos
+
+#### Scenario: Revisión cancelada
+
+- **WHEN** el usuario cancela la revisión antes de la síntesis
+- **THEN** no se pide la síntesis y se conserva lo ya revisado
 
 ### Requirement: Ajustes de revisión sin topes de tokens
 
