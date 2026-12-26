@@ -37,6 +37,10 @@ pub const CODEX_EXEC: &str = "exec";
 // SPIKE (no verificado):
 pub const CODEX_JSON: &str = "--json";
 // SPIKE (no verificado):
+pub const CODEX_DEBUG: &str = "debug";
+// SPIKE (no verificado):
+pub const CODEX_MODELS: &str = "models";
+// SPIKE (no verificado):
 pub const CODEX_SANDBOX: &str = "--sandbox";
 // SPIKE (no verificado):
 pub const CODEX_SANDBOX_READ_ONLY: &str = "read-only";
@@ -194,6 +198,20 @@ pub fn account_args(provider: ProviderId) -> Option<Vec<OsString>> {
     }
 }
 
+/// Argumentos para consultar los modelos visibles de Codex (`codex debug models`).
+/// Claude y Copilot no exponen catálogo de modelos.
+pub fn models_args(provider: ProviderId) -> Option<Vec<OsString>> {
+    match provider {
+        ProviderId::Codex => Some(
+            [CODEX_DEBUG, CODEX_MODELS]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+        ),
+        ProviderId::Claude | ProviderId::Copilot => None,
+    }
+}
+
 /// Argumentos del inicio de sesión oficial de cada CLI (lo ejecuta el usuario en una
 /// terminal; Ariadna no ve credenciales). Constantes: no llevan datos del repo.
 pub fn login_args(provider: ProviderId) -> Vec<&'static str> {
@@ -230,6 +248,8 @@ pub fn cmd_shim_allowed_args() -> Vec<&'static str> {
         VERSION_FLAG,
         CODEX_EXEC,
         CODEX_JSON,
+        CODEX_DEBUG,
+        CODEX_MODELS,
         CODEX_SANDBOX,
         CODEX_SANDBOX_READ_ONLY,
         CODEX_SKIP_GIT,
@@ -491,6 +511,22 @@ mod tests {
         assert!(!login_verified(ProviderId::Copilot));
         for p in ProviderId::AUTO_ORDER {
             assert!(!login_args(p).contains(&FORBIDDEN_BARE));
+        }
+    }
+
+    #[test]
+    fn models_args_solo_para_codex_y_en_la_lista_blanca() {
+        let codex: Vec<String> = models_args(ProviderId::Codex)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(codex, ["debug", "models"]);
+        assert!(models_args(ProviderId::Claude).is_none());
+        assert!(models_args(ProviderId::Copilot).is_none());
+        let allowed = cmd_shim_allowed_args();
+        for arg in [CODEX_DEBUG, CODEX_MODELS] {
+            assert!(allowed.contains(&arg), "{arg} no está en la lista blanca");
         }
     }
 

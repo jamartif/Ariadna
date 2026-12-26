@@ -430,8 +430,9 @@ pub struct AiSettings {
     pub copilot_binary: Option<PathBuf>,
     /// Modelo elegido por proveedor; `None` = el que use el CLI por defecto.
     ///
-    /// Ninguno de los tres CLI publica una lista de modelos, así que el valor se elige de una
-    /// lista corta de alias conocidos o se escribe a mano (se valida con [`is_valid_model_name`]).
+    /// Se elige de la lista de modelos conocidos (alias de Claude y Copilot; los visibles de
+    /// `codex debug models` en Codex) o se escribe a mano (se valida con
+    /// [`is_valid_model_name`]).
     pub claude_model: Option<String>,
     pub codex_model: Option<String>,
     pub copilot_model: Option<String>,
@@ -675,17 +676,17 @@ impl ReviewSettings {
 
 /// Modelos que se ofrecen en el desplegable de cada proveedor.
 ///
-/// **Ninguno de los tres CLI publica una lista de modelos** (comprobado en `claude --help`,
-/// `codex --help` y `copilot --help`: solo aceptan `--model`/`-m` con un nombre). Por eso la
-/// lista es corta y consiste en alias documentados por el propio CLI; el usuario puede
-/// escribir cualquier otro nombre a mano.
+/// Las listas de Claude y Copilot son alias documentados por el propio CLI. Los modelos de
+/// Codex salen de `codex debug models` en tiempo de ejecución y no tienen lista de respaldo
+/// aquí: si la consulta falla, el desplegable ofrece el valor por defecto y «Otro…». El
+/// usuario puede escribir cualquier otro nombre a mano.
 pub fn suggested_models(provider: ProviderId) -> &'static [&'static str] {
     match provider {
         // `claude --help`: «Use an alias for the latest model (e.g. 'fable', 'opus', 'sonnet')».
         ProviderId::Claude => &["sonnet", "opus", "haiku", "fable"],
         // `copilot --help`: `--model <model>` admite `auto`.
         ProviderId::Copilot => &["auto"],
-        // `codex --help`: `-m, --model <MODEL>`, sin alias publicados.
+        // Codex obtiene sus modelos de `codex debug models`; no hay lista de respaldo.
         ProviderId::Codex => &[],
     }
 }
@@ -808,11 +809,23 @@ mod tests {
     }
 
     #[test]
-    fn la_lista_de_modelos_es_la_que_publica_cada_cli() {
+    fn cada_cli_ofrece_modelos_validos() {
         assert!(suggested_models(ProviderId::Claude).contains(&"sonnet"));
         assert!(suggested_models(ProviderId::Copilot).contains(&"auto"));
-        // Codex no publica alias: queda el campo de texto.
-        assert!(suggested_models(ProviderId::Codex).is_empty());
+        for p in [ProviderId::Claude, ProviderId::Copilot] {
+            let models = suggested_models(p);
+            assert!(!models.is_empty(), "{p:?} debe ofrecer al menos un modelo");
+            for m in models {
+                assert!(
+                    is_valid_model_name(m),
+                    "el modelo {m} de {p:?} no pasa la validación"
+                );
+            }
+        }
+        assert!(
+            suggested_models(ProviderId::Codex).is_empty(),
+            "Codex no tiene lista fija: sus modelos salen de `codex debug models`"
+        );
     }
 
     #[test]

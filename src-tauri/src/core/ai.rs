@@ -1046,7 +1046,11 @@ fn invalid(field: &str, value: &str) -> ApiError {
 // ------------------------------------------------------------------ estado
 
 /// Estado de IA a partir de los ajustes y de la disponibilidad ya comprobada.
-pub(crate) fn compose_state(st: &StoredAi, avail: &[(ProviderId, Availability)]) -> AiState {
+pub(crate) fn compose_state(
+    st: &StoredAi,
+    avail: &[(ProviderId, Availability)],
+    codex_models: &[String],
+) -> AiState {
     let profile = st.profile();
     let providers = avail
         .iter()
@@ -1059,6 +1063,14 @@ pub(crate) fn compose_state(st: &StoredAi, avail: &[(ProviderId, Availability)])
                 ),
                 Availability::Missing { hint } => ("missing", None, Some(hint.clone())),
                 Availability::Failed { detail } => ("failed", None, Some(detail.clone())),
+            };
+            let models = if *id == ProviderId::Codex {
+                codex_models.to_vec()
+            } else {
+                suggested_models(*id)
+                    .iter()
+                    .map(|m| (*m).to_owned())
+                    .collect()
             };
             AiProviderState {
                 id: *id,
@@ -1073,10 +1085,7 @@ pub(crate) fn compose_state(st: &StoredAi, avail: &[(ProviderId, Availability)])
                 isolated: profile.is_isolated() && !shares_login_between_profiles(*id),
                 isolation_verified: isolation(*id).verified,
                 model: st.settings.model_for(*id).map(str::to_owned),
-                models: suggested_models(*id)
-                    .iter()
-                    .map(|m| (*m).to_owned())
-                    .collect(),
+                models,
             }
         })
         .collect();
@@ -1329,8 +1338,15 @@ impl AppCore {
     /// elegido en Ajustes y se muestra en `profile.rule`).
     async fn ai_state_now(&self, rule: Option<&RuleMatch>) -> AiState {
         let st = self.ai().snapshot_with(rule);
-        let avail = self.ai_availability(&st).await;
-        let mut state = compose_state(&st, &avail);
+        let dir = self
+            .ai()
+            .ensure_config_dir(&st, st.active_profile, ProviderId::Codex);
+        let codex = self.ai().provider(ProviderId::Codex, &st);
+        let (avail, codex_models) = tokio::join!(
+            self.ai_availability(&st),
+            codex.visible_models(dir.as_deref())
+        );
+        let mut state = compose_state(&st, &avail, &codex_models);
         state.profile.rule = rule.map(|r| r.pattern.clone());
         state
     }

@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::models::{AccountInfo, AccountState, AiError, ConflictOption, ProviderId};
+use crate::models::{
+    is_valid_model_name, AccountInfo, AccountState, AiError, ConflictOption, ProviderId,
+};
 
 /// Mensaje fijo de [`AiError::BadOutput`] cuando el formato no es el esperado.
 pub const UNRECOGNIZED: &str = "formato no reconocido";
@@ -358,6 +360,33 @@ pub fn parse_copilot(stdout: &str) -> Result<ParsedReply, AiError> {
         return Err(failure_error(ProviderId::Copilot, exit_code, &f));
     }
     Err(AiError::BadOutput("respuesta vacía".into()))
+}
+
+/// Modelos visibles de `codex debug models`: entradas con `visibility == "list"` y un
+/// `slug` válido, en el orden del CLI y sin duplicados. Cualquier entrada mal formada o
+/// una salida sin el objeto esperado produce una lista vacía (o descarta solo esa entrada).
+pub fn parse_codex_models(stdout: &str) -> Vec<String> {
+    let Some(v) = find_json_object(stdout, |v| v.get("models").is_some_and(Value::is_array)) else {
+        return Vec::new();
+    };
+    let Some(models) = v.get("models").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for entry in models {
+        if entry.get("visibility").and_then(Value::as_str) != Some("list") {
+            continue;
+        }
+        let Some(slug) = entry.get("slug").and_then(Value::as_str) else {
+            continue;
+        };
+        let slug = slug.trim();
+        if !is_valid_model_name(slug) || out.iter().any(|m| m == slug) {
+            continue;
+        }
+        out.push(slug.to_string());
+    }
+    out
 }
 
 /// Despacha al parser del proveedor.
@@ -1043,6 +1072,78 @@ mod tests {
         assert_eq!(r.as_deref(), Some("Porque sí."));
         let (c, r) = parse_conflict_proposal("solo texto");
         assert_eq!((c.as_str(), r), ("solo texto\n", None));
+    }
+
+    #[test]
+    fn codex_models_solo_devuelve_los_visibles_con_campos_reales() {
+        let raw = r#"{
+            "models": [
+                {
+                    "slug": "gpt-reserve",
+                    "display_name": "GPT-Reserve",
+                    "supported_reasoning_levels": [{"effort":"low","description":"rapido"}],
+                    "visibility": "hide",
+                    "priority": 1,
+                    "upgrade": null,
+                    "model_messages": {"instructions_template": "Usa {json} y\nvarias lineas"}
+                },
+                {
+                    "slug": "gpt-5.5",
+                    "display_name": "GPT-5.5",
+                    "supported_reasoning_levels": [],
+                    "visibility": "list",
+                    "priority": 2,
+                    "upgrade": null,
+                    "model_messages": {"instructions_template": "otra {cosa}\nmas"}
+                }
+            ]
+        }"#;
+        assert_eq!(parse_codex_models(raw), ["gpt-5.5"]);
+    }
+
+    #[test]
+    fn codex_models_filtra_visibilidad_y_descarta_entradas_mal_formadas() {
+        let raw = r#"{"models":[
+            {"slug":"list-a","visibility":"list"},
+            {"slug":"hide-a","visibility":"hide"},
+            {"slug":"none-a","visibility":"none"},
+            {"slug":"sin-vis","visibility":null},
+            {"slug":"sin-campo-visibilidad"},
+            {"visibility":"list"},
+            {"slug":42,"visibility":"list"},
+            {"slug":"con espacio","visibility":"list"},
+            {"slug":"-flag","visibility":"list"},
+            123,
+            {"slug":" list-b ","visibility":"list"}
+        ]}"#;
+        assert_eq!(parse_codex_models(raw), ["list-a", "list-b"]);
+    }
+
+    #[test]
+    fn codex_models_conserva_orden_y_elimina_duplicados() {
+        let raw = r#"{"models":[
+            {"slug":"zeta","visibility":"list"},
+            {"slug":"alfa","visibility":"list"},
+            {"slug":"zeta","visibility":"list"},
+            {"slug":"beta","visibility":"list"},
+            {"slug":"alfa","visibility":"list"}
+        ]}"#;
+        assert_eq!(parse_codex_models(raw), ["zeta", "alfa", "beta"]);
+    }
+
+    #[test]
+    fn codex_models_tolera_aviso_previo_y_devuelve_vacio_si_no_reconoce() {
+        let with_banner = "aviso: actualizando catálogo\n{\"models\":[{\"slug\":\"gpt-5.5\",\"visibility\":\"list\"}]}\n";
+        assert_eq!(parse_codex_models(with_banner), ["gpt-5.5"]);
+        for raw in [
+            "",
+            "esto no es json",
+            r#"{"models":{"slug":"gpt-5.5","visibility":"list"}}"#,
+            r#"{"otro":[]}"#,
+            "[]",
+        ] {
+            assert!(parse_codex_models(raw).is_empty(), "{raw}");
+        }
     }
 
     #[test]

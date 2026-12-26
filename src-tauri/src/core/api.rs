@@ -676,8 +676,9 @@ pub struct AiProviderState {
     pub isolation_verified: bool,
     /// Modelo elegido para este proveedor; `None` = el del CLI.
     pub model: Option<String>,
-    /// Alias/modelos que se ofrecen en el desplegable. Ningún CLI publica una lista, así que
-    /// suele ser una lista corta: lo que no esté aquí se escribe a mano.
+    /// Modelos que se ofrecen en el desplegable: alias documentados por Claude y Copilot, y en
+    /// Codex los `slug` visibles de `codex debug models` (vacío si la consulta falla). Lo que
+    /// no esté aquí se escribe a mano.
     pub models: Vec<String>,
 }
 
