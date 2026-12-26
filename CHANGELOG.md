@@ -7,28 +7,41 @@ usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [Sin publicar]
 
+## [0.1.0-alpha.21] - 2026-12-26
+
+**Respecto a `v0.1.0-alpha.20`:** Ariadna pregunta modelo y esfuerzo antes de cada informe de commit o
+revisión de PR con IA, los informes son más detallados y dejan de tener topes de tokens, y los modelos
+de Codex se obtienen del propio CLI. **Sin tope de tokens, un commit o una PR muy grandes pueden
+consumir bastante más cuota.** **Los argumentos de esfuerzo de los CLI y de los backends HTTP,
+`codex debug models` con un CLI real, Azure DevOps real y los backends HTTP con clave real siguen sin
+verificar.**
+
 ### Añadido
-- **Modelo y esfuerzo al analizar con IA**: antes de generar el informe de un commit o revisar
+- **Modelo y esfuerzo al analizar con IA** (#85): antes de generar el informe de un commit o revisar
   una pull request, Ariadna pregunta modelo y esfuerzo (bajo, medio o alto). La elección vale
   solo para esa ejecución y no cambia Ajustes; si la PR ya tiene un informe guardado vigente,
   se muestra sin preguntar.
 
 ### Cambiado
-- **Sin topes de tokens en los análisis con IA**: el informe de un commit y la revisión de PR
+- **Sin topes de tokens en los análisis con IA** (#85): el informe de un commit y la revisión de PR
   dejan de aplicar `maxContextBytes`, y desaparecen de Ajustes «Tokens de entrada por llamada»
   y «Tokens de entrada totales». La revisión sigue troceando en bloques internos y conserva el
   máximo de ficheros y la concurrencia. `ReviewSettings` pierde `maxInputTokensPerCall` y
   `maxTotalInputTokens`, y `AiCommitReport` pierde `truncated`; los `ai-settings.json` antiguos
   se siguen leyendo.
-- **Informes de IA más detallados**: el informe de un commit explica por áreas qué cambia,
+- **Informes de IA más detallados** (#85): el informe de un commit explica por áreas qué cambia,
   riesgos, posibles bugs y qué probar; la revisión de PR pide siempre la síntesis (también con
   un solo bloque), amplía el resumen a 6000 caracteres y la explicación de cada fichero a 4000
   por bloque, y muestra los puntos destacados.
-- **Desplegable de modelos de Codex en Ajustes**: Codex ofrece en el desplegable de Ajustes › IA los modelos visibles que devuelve `codex debug models` con el binario y el directorio de configuración del perfil en uso, en el orden del CLI. Si la consulta falla, quedan «El del CLI (por defecto)» y «Otro…», sin lista fija de respaldo.
-- **Desplegable de modelo en el diálogo de activación de la IA**: al elegir un CLI concreto se puede escoger su modelo (o «El del CLI», o «Otro…» para escribir su nombre) y se guarda junto al perfil y el proveedor.
+- **Desplegable de modelos de Codex en Ajustes** (#84, #86): Codex ofrece en el desplegable de Ajustes › IA los modelos visibles que devuelve `codex debug models` con el binario y el directorio de configuración del perfil en uso, en el orden del CLI. Si la consulta falla, quedan «El del CLI (por defecto)» y «Otro…», sin lista fija de respaldo.
+- **Desplegable de modelo en el diálogo de activación de la IA** (#84, #86): al elegir un CLI concreto se puede escoger su modelo (o «El del CLI», o «Otro…» para escribir su nombre) y se guarda junto al perfil y el proveedor.
 
 ### Corregido
-- **Carga del informe guardado de una PR**: si `ai_review_get` falla, el panel ya no repite la
+- **Revisión de PR incompleta** (#83): el aviso resume cuántos bloques fallaron y por qué, con los
+  secretos redactados.
+- **Concurrencia con CLI** (#83): la revisión lanza como mucho 2 procesos a la vez; con HTTP se
+  mantienen hasta 8.
+- **Carga del informe guardado de una PR** (#85): si `ai_review_get` falla, el panel ya no repite la
   carga sin fin ni reaparece el aviso descartado; «Reintentar» repite lo que falló.
 
 ## [0.1.0-alpha.20] - 2026-12-03
