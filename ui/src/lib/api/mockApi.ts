@@ -31,6 +31,7 @@ import {
   type AiEndpointTest,
   type AiLoginInfo,
   type AiPullRequestSuggestion,
+  type AiRunSelection,
   type AiSetApiKeyRequest,
   type AiState,
   type SavedReport,
@@ -506,8 +507,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     backend: 'cli',
     endpoints: [],
     activeEndpoint: null,
-    maxInputTokensPerCall: 14_000,
-    maxTotalInputTokens: 400_000,
     maxFiles: 150,
     concurrency: 3
   };
@@ -835,8 +834,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       if (!active) return { code: 'AI_ENDPOINT_INVALID', message: 'Falta elegir el endpoint HTTP activo.' };
       if (active.backend !== review.backend) return { code: 'AI_ENDPOINT_INVALID', message: 'El backend activo no coincide con el endpoint.' };
     }
-    if (!Number.isInteger(review.maxInputTokensPerCall) || review.maxInputTokensPerCall < 1_000 || review.maxInputTokensPerCall > 200_000) return { code: 'AI_ENDPOINT_INVALID', message: 'El límite de tokens por llamada está fuera de rango.' };
-    if (!Number.isInteger(review.maxTotalInputTokens) || review.maxTotalInputTokens < review.maxInputTokensPerCall || review.maxTotalInputTokens > 2_000_000) return { code: 'AI_ENDPOINT_INVALID', message: 'El límite total de tokens está fuera de rango.' };
     if (!Number.isInteger(review.maxFiles) || review.maxFiles < 1 || review.maxFiles > 500) return { code: 'AI_ENDPOINT_INVALID', message: 'El número máximo de ficheros está fuera de rango.' };
     if (!Number.isInteger(review.concurrency) || review.concurrency < 1 || review.concurrency > 8) return { code: 'AI_ENDPOINT_INVALID', message: 'La concurrencia debe estar entre 1 y 8.' };
     return null;
@@ -2314,16 +2311,18 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         emit('session-event', { sessionId: r.tabId, revision: r.revision, kind: { type: 'operationFinished', operationId: op, label: `Resolviendo ${shown} con ${provider.displayName}`, ok: true, error: null } });
       }
     },
-    async aiCommitReport(tabId, sha): Promise<AiCommitReport> {
+    async aiCommitReport(tabId, sha, selection: AiRunSelection | null): Promise<AiCommitReport> {
       const r = repoOf(tabId);
       if (!ai.enabled) throw err('AI_DISABLED', 'La IA está desactivada en los ajustes de Ariadna.');
       const commit = r.commits.find((c) => c.sha === sha || c.sha.startsWith(sha));
       if (!commit) throw err('NOT_FOUND', 'No encuentro ese commit en el repositorio.', sha);
-      const wanted =
-        ai.choice === 'auto'
+      const wanted = selection?.provider
+        ? ai.providers.find((p) => p.id === selection.provider)
+        : ai.choice === 'auto'
           ? (ai.providers.find((p) => p.enabled && p.availability !== 'missing') ?? ai.providers[0])
           : ai.providers.find((p) => p.id === ai.choice);
       const provider = wanted as AiState['providers'][number];
+      if (!provider) throw err('INVALID_MODEL', 'El proveedor elegido no está disponible.', selection?.provider ?? undefined);
       if (provider.availability === 'missing') {
         throw err('AI_NOT_INSTALLED', `No se encontró el comando «${provider.id}» en el equipo.`, provider.loginCommand);
       }
@@ -2354,16 +2353,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
         });
         if (scenario === 'ai-timeout') throw err('AI_TIMEOUT', `${provider.displayName} no respondió en 120 s.`);
         if (scenario === 'ai-quota') throw err('AI_QUOTA', `${provider.displayName} ha alcanzado su límite de uso.`);
-        if (scenario === 'ai-too-large') {
-          // El informe tiene el mismo tope que el mensaje de commit: si el diff no cabe, se dice
-          // cuánto ocupa y cuál es el tope vigente (`bytes/max`), para poder subirlo desde aquí.
-          throw err(
-            'AI_CONTEXT_TOO_LARGE',
-            `El diff de este commit supera el tope de ${ai.maxContextBytes} bytes que se envían a la IA.`,
-            `${ai.maxContextBytes + 20_000}/${ai.maxContextBytes}`
-          );
-        }
-        const model = provider.model ?? 'el del CLI';
+        const model = selection?.provider ? (selection.model ?? 'el del CLI') : (provider.model ?? 'el del CLI');
         const markdown = [
           `# Informe de cambios: ${commit.subject}`,
           '',
@@ -2393,7 +2383,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           provider: provider.id,
           commandSummary: `${provider.id} --model ${model} (stdin)`,
           filesChanged: 1,
-          truncated: false,
           repoRevision: r.revision
         };
       } finally {

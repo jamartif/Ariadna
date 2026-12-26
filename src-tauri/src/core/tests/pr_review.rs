@@ -319,6 +319,10 @@ impl FakeLlm {
     }
 }
 
+/// Resumen de la síntesis válida que devuelve el doble LLM.
+const SINTESIS_RESUMEN: &str = "La revisión resume el cambio de la PR.";
+const SINTESIS_JSON: &str = r#"{"schemaVersion":1,"summary":"La revisión resume el cambio de la PR.","riskLevel":"low","intentMatches":"yes","intentNotes":"Cumple lo declarado.","walkthroughGroups":[],"missingTests":[],"highlights":[]}"#;
+
 /// JSON de `file-review` válido para las rutas `### ` que aparecen en el prompt, con un
 /// comentario anclado en la línea 1 (añadida) por fichero.
 fn json_desde_prompt(prompt: &str) -> String {
@@ -353,6 +357,9 @@ impl LlmBackend for FakeLlm {
             if let Some(error) = &self.error {
                 return Err(error.clone());
             }
+        }
+        if req.prompt.contains("AriadnaReviewSynthesis") {
+            return Ok(SINTESIS_JSON.into());
         }
         if self.fuera_de_rango.load(Ordering::Relaxed) {
             return Ok(r#"{"schemaVersion":1,"files":[{"path":"src/f00.rs","walkthrough":"cambia","changeKind":"fix","comments":[{"side":"new","startLine":999,"endLine":999,"category":"bug","severity":"major","title":"linea inventada","body":"el modelo se fue","confidence":0.9}]}]}"#.into());
@@ -483,7 +490,7 @@ async fn doce_ficheros_producen_informe_con_resumen_y_comentarios_anclados() {
     assert_eq!(report.backend, "cli:codex");
     assert_eq!(report.pr_id, 5);
     assert_eq!(report.source_commit, "abc123");
-    assert!(!report.synthesis.summary.is_empty());
+    assert_eq!(report.synthesis.summary, SINTESIS_RESUMEN);
     assert_eq!(report.files.len(), 12, "walkthrough de los 12 ficheros");
     assert!(report
         .files
@@ -545,6 +552,102 @@ async fn doce_ficheros_producen_informe_con_resumen_y_comentarios_anclados() {
         .git(&s.repo, &["status", "--porcelain"])
         .trim()
         .is_empty());
+}
+
+/// Una PR de 70 ficheros grandes no choca con el tope total de tokens y manda todo el diff.
+#[tokio::test]
+async fn una_pr_grande_no_tiene_tope_total_de_tokens() {
+    let files: Vec<FilePatch> = (0..70).map(|i| grande(i, 30_000)).collect();
+    let s = setup(files, LlmCfg::default()).await;
+
+    let report = s
+        .env
+        .core
+        .ai_review_pull_request(&s.tab, 5, None)
+        .await
+        .expect("la revisión no debe fallar por tamaño");
+    assert!(
+        report.stats.input_tokens > 400_000,
+        "tokens de entrada: {}",
+        report.stats.input_tokens
+    );
+}
+
+/// Un modelo no válido en la selección falla antes de descargar la PR o llamar al modelo.
+#[tokio::test]
+async fn un_modelo_invalido_en_la_seleccion_falla_sin_llamar_al_llm() {
+    let files = vec![grande(0, 20)];
+    let s = setup(files, LlmCfg::default()).await;
+    let error = s
+        .env
+        .core
+        .ai_review_pull_request(
+            &s.tab,
+            5,
+            Some(crate::core::api::AiReviewOptions {
+                selection: Some(crate::core::api::AiRunSelection {
+                    provider: Some("codex".into()),
+                    model: Some("--malo".into()),
+                    effort: None,
+                }),
+                ..crate::core::api::AiReviewOptions::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "INVALID_MODEL", "{error:?}");
+    assert_eq!(s.llm.llamadas.load(Ordering::Relaxed), 0);
+    assert!(
+        !s.host
+            .calls()
+            .iter()
+            .any(|c| c == "detail" || c.starts_with("diff")),
+        "no se debe descargar la PR: {:?}",
+        s.host.calls()
+    );
+}
+
+/// Lo mismo en el camino HTTP: el modelo de la selección se valida antes de descargar.
+#[tokio::test]
+async fn un_modelo_invalido_en_http_falla_sin_llamar_al_llm() {
+    let files = vec![grande(0, 20)];
+    let s = setup(files, LlmCfg::default()).await;
+    s.env
+        .core
+        .ai_update_settings(crate::core::api::AiSettingsPatch {
+            profile: Some("empresa".into()),
+            review: Some(http_review_settings()),
+            ..crate::core::api::AiSettingsPatch::default()
+        })
+        .await
+        .unwrap();
+    let error = s
+        .env
+        .core
+        .ai_review_pull_request(
+            &s.tab,
+            5,
+            Some(crate::core::api::AiReviewOptions {
+                selection: Some(crate::core::api::AiRunSelection {
+                    provider: None,
+                    model: Some("--malo".into()),
+                    effort: None,
+                }),
+                ..crate::core::api::AiReviewOptions::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "INVALID_MODEL", "{error:?}");
+    assert_eq!(s.llm.llamadas.load(Ordering::Relaxed), 0);
+    assert!(
+        !s.host
+            .calls()
+            .iter()
+            .any(|c| c == "detail" || c.starts_with("diff")),
+        "no se debe descargar la PR: {:?}",
+        s.host.calls()
+    );
 }
 
 /// Un comentario con línea fuera del diff sale sin ancla (comentario de fichero).

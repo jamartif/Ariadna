@@ -11,6 +11,7 @@ import type {
   AiLoginRequest,
   AiPullRequestOptions,
   AiPullRequestSuggestion,
+  AiRunSelection,
   AiSetApiKeyRequest,
   AiSettingsPatch,
   AiState,
@@ -247,7 +248,7 @@ export interface Api extends PullRequestApi, TagApi {
    * Informe de cambios en Markdown de un commit concreto: qué cambia a nivel funcional,
    * riesgos, posibles bugs y qué probar. Solo propone: no escribe ningún archivo.
    */
-  aiCommitReport(tabId: string, sha: string): Promise<AiCommitReport>;
+  aiCommitReport(tabId: string, sha: string, selection: AiRunSelection | null): Promise<AiCommitReport>;
   /** Guarda el informe en `<repo>/informes-cambios/<file_name>` tras confirmarlo el usuario. */
   saveCommitReport(tabId: string, fileName: string, markdown: string): Promise<SavedReport>;
 

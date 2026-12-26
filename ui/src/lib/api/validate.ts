@@ -255,8 +255,6 @@ export const reviewSettings = obj({
   backend: oneOf('cli', 'anthropic', 'openAiCompat'),
   endpoints: arr(httpEndpoint),
   activeEndpoint: nullable(str),
-  maxInputTokensPerCall: int,
-  maxTotalInputTokens: int,
   maxFiles: int,
   concurrency: int
 });
@@ -266,7 +264,7 @@ export const aiState = obj({
   profile: obj({ name: str, kind: oneOf('personal', 'empresa'), isolated: bool }, { rule: str }),
   choice: oneOf('auto', 'claude', 'codex', 'copilot'),
   providers: arr(providerState),
-  /** Tope de bytes de contexto que se envía a la IA (informe de cambios incluido). */
+  /** Tope de bytes de contexto del mensaje de commit, la descripción de PR y los conflictos. */
   maxContextBytes: num,
   /** Ajustes del backend de revisión; nunca contiene claves. */
   review: reviewSettings
@@ -298,7 +296,6 @@ export const aiCommitReport = obj({
   provider: str,
   commandSummary: str,
   filesChanged: int,
-  truncated: bool,
   repoRevision: int
 });
 

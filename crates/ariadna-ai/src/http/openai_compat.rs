@@ -161,6 +161,9 @@ impl OpenAiCompatBackend {
         } else if let JsonMode::Object = mode {
             body["response_format"] = json!({ "type": "json_object" });
         }
+        if let Some(effort) = self.client.effort() {
+            body["reasoning_effort"] = json!(effort.as_str());
+        }
         let mut response = self
             .client
             .checked(self.client.post_json(url, key, &body), key.unwrap_or(""))

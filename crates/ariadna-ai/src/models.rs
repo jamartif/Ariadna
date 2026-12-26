@@ -13,6 +13,25 @@ pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 100_000;
 /// Tope de salida por defecto de una llamada HTTP de revisión.
 pub const DEFAULT_HTTP_MAX_OUTPUT_TOKENS: u32 = 8_192;
 
+/// Nivel de esfuerzo de razonamiento. `None` en los backends = el del modelo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+        }
+    }
+}
+
 /// Proveedor concreto de IA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -592,8 +611,6 @@ pub struct ReviewSettings {
     pub backend: ReviewBackend,
     pub endpoints: Vec<HttpEndpoint>,
     pub active_endpoint: Option<String>,
-    pub max_input_tokens_per_call: u32,
-    pub max_total_input_tokens: u32,
     pub max_files: u32,
     pub concurrency: u8,
 }
@@ -604,8 +621,6 @@ impl Default for ReviewSettings {
             backend: ReviewBackend::Cli,
             endpoints: Vec::new(),
             active_endpoint: None,
-            max_input_tokens_per_call: 14_000,
-            max_total_input_tokens: 400_000,
             max_files: 150,
             concurrency: 3,
         }
@@ -656,10 +671,6 @@ impl ReviewSettings {
             endpoint.model = endpoint.model.trim().to_owned();
             endpoint.validate().is_ok() && seen.insert(endpoint.id.clone())
         });
-        self.max_input_tokens_per_call = self.max_input_tokens_per_call.clamp(1_000, 200_000);
-        self.max_total_input_tokens = self
-            .max_total_input_tokens
-            .clamp(self.max_input_tokens_per_call, 2_000_000);
         self.max_files = self.max_files.clamp(1, 500);
         self.concurrency = self.concurrency.clamp(1, 8);
         if self
@@ -884,6 +895,19 @@ mod tests {
             "https://api.nan.builders/v1"
         );
         assert_eq!(profile.review.active_endpoint.as_deref(), Some("nan"));
+    }
+
+    #[test]
+    fn los_review_settings_antiguos_con_topes_siguen_cargando() {
+        let old = r#"{
+            "maxInputTokensPerCall": 14000,
+            "maxTotalInputTokens": 400000,
+            "maxFiles": 75,
+            "concurrency": 4
+        }"#;
+        let review: ReviewSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(review.max_files, 75);
+        assert_eq!(review.concurrency, 4);
     }
 
     #[test]

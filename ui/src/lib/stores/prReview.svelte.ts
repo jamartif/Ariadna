@@ -1,5 +1,6 @@
 import type { AiReviewComment, AiReviewEvent, AiReviewOptions, AiReviewPhase, AiReviewReport } from '$lib/api/prReviewTypes';
-import { toApiError, type ApiError } from '$lib/api/types';
+import { toApiError, type AiRunSelection, type ApiError } from '$lib/api/types';
+import type { PullRequestsController } from './pullRequests.svelte';
 import type { TabState } from './tab.svelte';
 
 /** Estado de un fichero durante la revisión (§5.2: pendiente / revisando / hecho / fallo). */
@@ -23,6 +24,10 @@ export class PrReviewController {
   /** PR cuyo último informe ya se intentó cargar (incluido «no hay informe»). */
   loadedPrId = $state<number | null>(null);
   error = $state.raw<ApiError | null>(null);
+  /** PR cuyo informe no se pudo cargar (para no reintentar sola la carga). */
+  loadFailedFor = $state<number | null>(null);
+  /** PR que espera la confirmación de modelo y esfuerzo. */
+  askingFor = $state<number | null>(null);
 
   // ---- Progreso (mientras corre) ----
   running = $state(false);
@@ -41,6 +46,8 @@ export class PrReviewController {
   private unlisten: (() => void) | null = null;
   private disposed = false;
   private run = 0;
+  /** Promesa de la carga en curso (`load`), para que `openOrAsk` pueda esperarla. */
+  private pending: Promise<void> | null = null;
 
   constructor(readonly tab: TabState) {
     void this.subscribe();
@@ -78,6 +85,17 @@ export class PrReviewController {
     return this.loadedPrId === prId;
   }
 
+  /** Muestra la pregunta de modelo y esfuerzo para la PR (salvo mientras ya corre una revisión). */
+  ask(prId: number): void {
+    if (this.running) return;
+    this.error = null;
+    this.askingFor = prId;
+  }
+
+  cancelAsk(): void {
+    this.askingFor = null;
+  }
+
   private onEvent(ev: AiReviewEvent): void {
     if (this.disposed || ev.tabId !== this.tab.id || !this.running) return;
     switch (ev.kind) {
@@ -113,9 +131,10 @@ export class PrReviewController {
   }
 
   /** Lanza la revisión de la PR. El informe llega al resolverse la promesa; el progreso, por evento. */
-  async start(prId: number, sourceCommit: string | null): Promise<void> {
+  async start(prId: number, sourceCommit: string | null, selection: AiRunSelection | null): Promise<void> {
     if (this.running || this.disposed) return;
     const mine = ++this.run;
+    this.askingFor = null;
     this.sourceCommit = sourceCommit;
     this.running = true;
     this.cancelled = false;
@@ -130,7 +149,8 @@ export class PrReviewController {
       includeNits: false,
       minSeverity: 'minor',
       // Decisión 5 del plan (§8.4): los comentarios, en el idioma de la UI.
-      language: this.tab.ai.options.language === 'auto' ? null : this.tab.ai.options.language
+      language: this.tab.ai.options.language === 'auto' ? null : this.tab.ai.options.language,
+      selection
     };
     try {
       const report = await this.api.aiReviewPullRequest(this.tab.id, prId, options);
@@ -162,19 +182,62 @@ export class PrReviewController {
 
   /** Trae el último informe guardado de la PR (para reabrirlo sin volver a pagar). */
   async load(prId: number): Promise<void> {
-    if (this.disposed || this.loading || this.loadedPrId === prId) return;
-    this.loading = true;
-    try {
-      const r = await this.api.aiReviewGet(this.tab.id, prId);
-      if (this.disposed) return;
-      this.report = r?.prId === prId ? r : null;
-      this.loaded = true;
-      this.loadedPrId = prId;
-    } catch (e) {
-      if (!this.disposed) this.error = toApiError(e);
-    } finally {
-      if (!this.disposed) this.loading = false;
+    if (this.disposed) return;
+    if (this.loading) return this.pending ?? undefined;
+    if (this.loadedPrId === prId) return;
+    if (this.loadFailedFor !== null) {
+      // El error anterior era de la carga: una petición nueva lo sustituye.
+      this.loadFailedFor = null;
+      this.error = null;
     }
+    this.loading = true;
+    let resolveDone!: () => void;
+    const request = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    this.pending = request;
+    void (async () => {
+      try {
+        const r = await this.api.aiReviewGet(this.tab.id, prId);
+        if (this.disposed) return;
+        this.report = r?.prId === prId ? r : null;
+        this.loaded = true;
+        this.loadedPrId = prId;
+      } catch (e) {
+        if (!this.disposed) {
+          this.loadFailedFor = prId;
+          this.error = toApiError(e);
+        }
+      } finally {
+        if (this.pending === request) this.pending = null;
+        if (!this.disposed) this.loading = false;
+        resolveDone();
+      }
+    })();
+    return request;
+  }
+
+  /**
+   * Entra en la vista de revisión: espera a que termine cualquier carga en curso, carga el
+   * informe guardado si hace falta y solo pregunta si no hay informe o está obsoleto.
+   */
+  async openOrAsk(pr: PullRequestsController): Promise<void> {
+    const prId = pr.detail?.id;
+    if (prId === undefined || prId === null || this.running || this.disposed) return;
+    if (!this.loadedFor(prId)) {
+      if (this.loading) {
+        await this.pending;
+        if (this.loadFailedFor === prId) return;
+      }
+      if (!this.loadedFor(prId)) {
+        await this.load(prId);
+        if (!this.loadedFor(prId)) return;
+      }
+    }
+    const detail = pr.detail;
+    if (this.disposed || !detail || detail.id !== prId) return;
+    this.track(detail.sourceCommit);
+    if (this.report?.prId !== prId || this.stale) this.ask(prId);
   }
 
   dismissError(): void {
@@ -188,6 +251,11 @@ export class PrReviewController {
     this.loaded = false;
     this.loadedPrId = null;
     this.partialComments = [];
+    this.askingFor = null;
+    if (this.loadFailedFor !== null) {
+      this.loadFailedFor = null;
+      this.error = null;
+    }
   }
 
   dispose(): void {

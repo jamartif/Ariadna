@@ -444,6 +444,14 @@ export type AiProfileKind = 'personal' | 'empresa';
 export type AiAvailability = 'available' | 'missing' | 'failed';
 export type AiLanguage = 'auto' | 'es' | 'en';
 export type AiStyle = 'plain' | 'conventional';
+/** Esfuerzo de razonamiento opcional para una ejecución concreta. */
+export type AiEffort = 'low' | 'medium' | 'high';
+/** Modelo y esfuerzo elegidos para una ejecución; no se guardan en Ajustes. */
+export interface AiRunSelection {
+  provider: string | null;
+  model: string | null;
+  effort: AiEffort | null;
+}
 /** Backend que genera los bloques de una revisión de PR. */
 export type ReviewBackend = 'cli' | 'anthropic' | 'openAiCompat';
 /** Backend HTTP concreto de un endpoint (CLI no es un endpoint HTTP). */
@@ -469,8 +477,6 @@ export interface ReviewSettings {
   backend: ReviewBackend;
   endpoints: HttpEndpoint[];
   activeEndpoint: string | null;
-  maxInputTokensPerCall: number;
-  maxTotalInputTokens: number;
   maxFiles: number;
   concurrency: number;
 }
@@ -519,7 +525,7 @@ export interface AiState {
   profile: { name: string; kind: AiProfileKind; isolated: boolean; rule?: string };
   choice: AiChoice;
   providers: ProviderState[];
-  /** Tope de bytes de contexto que se envía a la IA (informe de cambios incluido). */
+  /** Tope de bytes de contexto del mensaje de commit, la descripción de PR y los conflictos. */
   maxContextBytes: number;
   /** Ajustes del backend HTTP de la revisión. */
   review: ReviewSettings;
@@ -580,8 +586,6 @@ export interface AiCommitReport {
   provider: string;
   commandSummary: string;
   filesChanged: number;
-  /** El diff se recortó al tope de contexto de IA. */
-  truncated: boolean;
   repoRevision: number;
 }
 

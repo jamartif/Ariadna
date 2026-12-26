@@ -27,7 +27,7 @@ use ariadna_ai::{
     is_valid_model_name, suggested_models, AiContextPolicy, AiError, AiProvider, AiSettings,
     AnthropicBackend, Availability, CallContext, CliProvider, CliProviderConfig, CommitLanguage,
     CommitOptions, EndpointConfig, HttpEndpoint, OpenAiCompatBackend, ProviderChoice, ProviderId,
-    ReviewBackend, ReviewSettings, SecretStore, SessionSecrets, SystemSecrets,
+    ReasoningEffort, ReviewBackend, ReviewSettings, SecretStore, SessionSecrets, SystemSecrets,
     DEFAULT_MAX_CONTEXT_BYTES,
 };
 use ariadna_git::{
@@ -40,8 +40,9 @@ use super::api::{
     AiAccounts, AiAccountsRequest, AiCommitOptions, AiCommitReport, AiCommitSuggestion,
     AiConflictSuggestion, AiContextPreview, AiEndpointTest, AiExcludeReason, AiExcludedFile,
     AiLoginInfo, AiLoginRequest, AiPrConflictOptions, AiPreviewFile, AiProfileInfo,
-    AiProviderState, AiPullRequestOptions, AiPullRequestSuggestion, AiSettingsPatch, AiState,
-    ApiSessionEvent, ApiSessionEventKind, AppEvent, PrConflictOption, SavedReport,
+    AiProviderState, AiPullRequestOptions, AiPullRequestSuggestion, AiRunSelection,
+    AiSettingsPatch, AiState, ApiSessionEvent, ApiSessionEventKind, AppEvent, PrConflictOption,
+    SavedReport,
 };
 use super::app::AppCore;
 use super::error::{ApiError, ApiResult};
@@ -369,13 +370,7 @@ impl AiService {
             let id = parse_provider(&m.id)?;
             let name = m.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some(n) = name {
-                if !is_valid_model_name(n) {
-                    return Err(ApiError::new(
-                        "INVALID_MODEL",
-                        "el nombre del modelo solo admite letras, números y - _ . : / (máximo 64)",
-                        None,
-                    ));
-                }
+                validate_model_name(n)?;
             }
             next.settings.set_model(id, name.map(str::to_owned));
         }
@@ -383,8 +378,9 @@ impl AiService {
             next.profile_mut().isolated = Some(iso);
         }
         if let Some(bytes) = patch.max_context_bytes {
-            // El tope lo usan todos los flujos de IA (informe de cambios incluido). Se acota para
-            // que un valor absurdo no reviente la app ni mande medio repositorio al CLI.
+            // El tope lo usan el mensaje de commit, la descripción de PR y la resolución de
+            // conflictos. Se acota para que un valor absurdo no reviente la app ni mande medio
+            // repositorio al CLI.
             let (min, max) = (MIN_CONTEXT_BYTES, MAX_CONTEXT_BYTES);
             if !(min..=max).contains(&bytes) {
                 return Err(ApiError::new(
@@ -436,6 +432,38 @@ impl AiService {
             st.active_profile = r.kind;
         }
         st
+    }
+
+    /// Copia para una ejecución concreta: sin tope de contexto y con la selección aplicada.
+    /// Nunca se guarda.
+    pub(crate) fn snapshot_for_run(
+        &self,
+        rule: Option<&RuleMatch>,
+        sel: Option<&AiRunSelection>,
+    ) -> ApiResult<StoredAi> {
+        let mut st = self.snapshot_with(rule);
+        st.settings.max_context_bytes = usize::MAX;
+        let Some(sel) = sel else {
+            return Ok(st);
+        };
+        let model = sel
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        if let Some(model) = model {
+            validate_model_name(model)?;
+        }
+        match sel.provider.as_deref() {
+            Some(provider) => {
+                let id = parse_provider(provider)?;
+                st.settings.provider = parse_choice(provider)?;
+                st.settings.set_model(id, model.map(str::to_owned));
+            }
+            None if model.is_some() => return Err(invalid("provider", "")),
+            None => {}
+        }
+        Ok(st)
     }
 
     /// El consentimiento se guarda en el perfil con el que se pidió (no en el «activo»).
@@ -596,6 +624,15 @@ impl AiService {
     }
 
     pub(crate) fn provider(&self, id: ProviderId, st: &StoredAi) -> CliProvider {
+        self.provider_with(id, st, None)
+    }
+
+    pub(crate) fn provider_with(
+        &self,
+        id: ProviderId,
+        st: &StoredAi,
+        effort: Option<ReasoningEffort>,
+    ) -> CliProvider {
         let mut cfg = CliProviderConfig::new(id, &self.shared.sandbox);
         cfg.configured_binary = st.binary(id);
         cfg.search = self.search();
@@ -603,6 +640,7 @@ impl AiService {
         cfg.policy = AiContextPolicy::new(st.settings.max_context_bytes);
         // Modelo global por proveedor (el CLI real valida el nombre al arrancar).
         cfg.model = st.settings.model_for(id).map(str::to_owned);
+        cfg.effort = effort;
         CliProvider::new(cfg)
     }
 
@@ -765,27 +803,6 @@ struct CommitRaw {
     stats: String,
     files_changed: usize,
     patch: String,
-}
-
-/// Recorta el diff al tope de contexto sin partir un carácter.
-fn clamp_patch(patch: &str, max_bytes: usize) -> (String, bool) {
-    if patch.len() <= max_bytes {
-        return (patch.to_owned(), false);
-    }
-    let mut end = 0;
-    for (i, c) in patch.char_indices() {
-        if i >= max_bytes {
-            break;
-        }
-        end = i + c.len_utf8();
-    }
-    (
-        format!(
-            "{}\n…(diff recortado al tope de contexto de IA)\n",
-            &patch[..end]
-        ),
-        true,
-    )
 }
 
 /// Quita del diff los ficheros sensibles (mismos criterios que `classify`) y dice cuántos eran.
@@ -1041,6 +1058,18 @@ fn invalid(field: &str, value: &str) -> ApiError {
         format!("Valor no válido para «{field}» en los ajustes de IA."),
         Some(shown),
     )
+}
+
+/// Valida un nombre de modelo con el error estable del contrato.
+pub(crate) fn validate_model_name(name: &str) -> ApiResult<()> {
+    if is_valid_model_name(name) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        "INVALID_MODEL",
+        "el nombre del modelo solo admite letras, números y - _ . : / (máximo 64)",
+        None,
+    ))
 }
 
 // ------------------------------------------------------------------ estado
@@ -2200,7 +2229,12 @@ impl AppCore {
     /// `ai_commit_report`: informe de cambios en Markdown de un commit concreto.
     ///
     /// Solo propone: no escribe nada. El guardado (si el usuario lo pide) es otra llamada.
-    pub async fn ai_commit_report(&self, tab_id: &str, sha: String) -> ApiResult<AiCommitReport> {
+    pub async fn ai_commit_report(
+        &self,
+        tab_id: &str,
+        sha: String,
+        selection: Option<AiRunSelection>,
+    ) -> ApiResult<AiCommitReport> {
         let st = self.ai().snapshot();
         if !st.settings.enabled {
             return Err(ApiError::from(AiError::AiDisabled));
@@ -2215,7 +2249,9 @@ impl AppCore {
                 label: label.clone(),
             },
         );
-        let result = self.ai_report_inner(tab_id, &sha, &run).await;
+        let result = self
+            .ai_report_inner(tab_id, &sha, selection.as_ref(), &run)
+            .await;
         self.ai_event(
             tab_id,
             ApiSessionEventKind::OperationFinished {
@@ -2232,12 +2268,14 @@ impl AppCore {
         &self,
         tab_id: &str,
         sha: &str,
+        selection: Option<&AiRunSelection>,
         run: &Run,
     ) -> ApiResult<AiCommitReport> {
         let svc = self.ai();
         let rule = self.rule_for_tab(tab_id);
-        let mut st = svc.snapshot_with(rule.as_ref());
+        let mut st = svc.snapshot_for_run(rule.as_ref(), selection)?;
         let max_bytes = st.settings.max_context_bytes;
+        let effort = selection.and_then(|sel| sel.effort);
 
         let (session, _) = self.live(tab_id)?;
         let revision = Self::fresh_snapshot(&session).await.revision;
@@ -2247,8 +2285,7 @@ impl AppCore {
         }
 
         // Mismos criterios de exclusión que el resto de la IA: un `.env` no se manda nunca.
-        let (raw_patch, excluded_count) = drop_sensitive_chunks(&raw.patch);
-        let (patch, truncated) = clamp_patch(&raw_patch, max_bytes);
+        let (patch, excluded_count) = drop_sensitive_chunks(&raw.patch);
         let files = report_files(&patch);
         let details = format!(
             "{}\nAutor: {}\nFecha: {}\nCambios: {}",
@@ -2269,9 +2306,6 @@ impl AppCore {
             largest_too_large: 0,
             nothing_staged: false,
         };
-        AiContextPolicy::new(gathered.max_bytes)
-            .validate_len(gathered.prompt.context_bytes)
-            .map_err(ApiError::from)?;
 
         if let Plan::NeedConsent(provider) = svc.plan(&st)? {
             self.ai_ask_consent(
@@ -2286,7 +2320,7 @@ impl AppCore {
                 run,
             )
             .await?;
-            st = svc.snapshot_with(rule.as_ref());
+            st = svc.snapshot_for_run(rule.as_ref(), selection)?;
         }
         if run.token.is_cancelled() {
             return Err(AiError::Cancelled.into());
@@ -2294,7 +2328,7 @@ impl AppCore {
 
         let providers: Vec<Arc<dyn AiProvider>> = ProviderId::AUTO_ORDER
             .into_iter()
-            .map(|id| Arc::new(svc.provider(id, &st)) as Arc<dyn AiProvider>)
+            .map(|id| Arc::new(svc.provider_with(id, &st, effort)) as Arc<dyn AiProvider>)
             .collect();
         let orchestrator = Orchestrator::new(providers, Arc::clone(&svc.shared.limiter));
         let call = CallContext::new(revision.to_string()).with_cancel(run.token.clone());
@@ -2317,7 +2351,6 @@ impl AppCore {
             provider: suggestion.provider.binary_name().to_owned(),
             command_summary: suggestion.command_summary.clone(),
             files_changed: raw.files_changed,
-            truncated,
             repo_revision: revision,
         })
     }

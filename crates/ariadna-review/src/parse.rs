@@ -20,13 +20,13 @@ use crate::pipeline::ReviewError;
 /// `schemaVersion` exigido por ambos esquemas (§3.6).
 const SCHEMA_VERSION: u32 = 1;
 /// Límites del esquema `file-review`.
-const MAX_WALKTHROUGH: usize = 600;
+const MAX_WALKTHROUGH: usize = 4_000;
 const MAX_COMMENTS_PER_FILE: usize = 15;
 const MAX_TITLE: usize = 120;
 const MAX_BODY: usize = 2_000;
 const MAX_REPLACEMENT: usize = 4_000;
 /// Límite del esquema `review-synthesis`.
-const MAX_SUMMARY: usize = 1_500;
+const MAX_SUMMARY: usize = 6_000;
 
 // --- DTOs estrictos de `file-review` --------------------------------------------------------
 
@@ -145,10 +145,10 @@ pub fn parse_synthesis(raw: &str) -> Result<Synthesis, ReviewError> {
             env.schema_version
         )));
     }
-    if env.summary.len() > MAX_SUMMARY {
+    if env.summary.chars().count() > MAX_SUMMARY {
         return Err(ReviewError::BadOutput(format!(
             "summary supera {MAX_SUMMARY} caracteres ({})",
-            env.summary.len()
+            env.summary.chars().count()
         )));
     }
     for g in &env.walkthrough_groups {
@@ -191,7 +191,7 @@ fn validar_file_review(fr: &FileReview) -> Result<(), ReviewError> {
             "hay un fichero con path vacío".into(),
         ));
     }
-    if fr.walkthrough.len() > MAX_WALKTHROUGH {
+    if fr.walkthrough.chars().count() > MAX_WALKTHROUGH {
         return Err(ReviewError::BadOutput(format!(
             "walkthrough de «{}» supera {MAX_WALKTHROUGH} caracteres",
             fr.path
@@ -225,7 +225,7 @@ fn validar_file_review(fr: &FileReview) -> Result<(), ReviewError> {
                 "título supera {MAX_TITLE} caracteres {donde}"
             )));
         }
-        if c.body.len() > MAX_BODY {
+        if c.body.chars().count() > MAX_BODY {
             return Err(ReviewError::BadOutput(format!(
                 "body supera {MAX_BODY} caracteres {donde}"
             )));
@@ -417,5 +417,30 @@ mod tests {
         );
         let err = parse_synthesis(&raw).expect_err("debe fallar");
         assert!(err.to_string().contains("summary supera"));
+    }
+
+    #[test]
+    fn los_topes_de_walkthrough_y_summary_cuentan_caracteres() {
+        let walk_ok = "ñ".repeat(MAX_WALKTHROUGH);
+        let raw = review_json(&format!(
+            r#"{{"path": "a.rs", "walkthrough": "{walk_ok}", "comments": []}}"#
+        ));
+        assert!(parse_file_review(&raw).is_ok());
+        let walk_bad = "ñ".repeat(MAX_WALKTHROUGH + 1);
+        let raw = review_json(&format!(
+            r#"{{"path": "a.rs", "walkthrough": "{walk_bad}", "comments": []}}"#
+        ));
+        assert!(parse_file_review(&raw).is_err());
+
+        let summary_ok = "ñ".repeat(MAX_SUMMARY);
+        let raw = format!(
+            r#"{{"schemaVersion": 1, "summary": "{summary_ok}", "riskLevel": "low", "intentMatches": "yes"}}"#
+        );
+        assert!(parse_synthesis(&raw).is_ok());
+        let summary_bad = "ñ".repeat(MAX_SUMMARY + 1);
+        let raw = format!(
+            r#"{{"schemaVersion": 1, "summary": "{summary_bad}", "riskLevel": "low", "intentMatches": "yes"}}"#
+        );
+        assert!(parse_synthesis(&raw).is_err());
     }
 }

@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::models::{AiError, HttpEndpoint};
+use crate::models::{AiError, HttpEndpoint, ReasoningEffort};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -26,6 +26,7 @@ pub struct EndpointConfig {
     pub timeout: Duration,
     pub max_response_bytes: usize,
     pub cancel: Option<CancellationToken>,
+    pub effort: Option<ReasoningEffort>,
 }
 
 impl EndpointConfig {
@@ -35,6 +36,7 @@ impl EndpointConfig {
             timeout: DEFAULT_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             cancel: None,
+            effort: None,
         }
     }
 
@@ -46,6 +48,11 @@ impl EndpointConfig {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    pub fn with_effort(mut self, effort: Option<ReasoningEffort>) -> Self {
+        self.effort = effort;
         self
     }
 }
@@ -97,6 +104,10 @@ impl HttpEndpointClient {
 
     pub fn max_response_bytes(&self) -> usize {
         self.config.max_response_bytes
+    }
+
+    pub fn effort(&self) -> Option<ReasoningEffort> {
+        self.config.effort
     }
 
     pub fn post_json(

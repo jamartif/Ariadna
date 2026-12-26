@@ -280,7 +280,7 @@ La IA **solo propone**: nunca hace commit ni toca el repo. La UI **nunca** lee e
 | Comando | Argumentos | Devuelve |
 |---|---|---|
 | `ai_state` | `tabId` | `AiState { enabled, profile: { name, kind, isolated, rule? }, choice, providers, maxContextBytes, review }` con `ProviderState { id, displayName, availability, version, hint, enabled, consented, loginCommand, sharesLogin, isolated, isolationVerified, model, models }`. `model` es el modelo guardado para el proveedor (`null` = el del CLI). `models` son los modelos conocidos del desplegable: alias documentados por Claude y Copilot, y en Codex los `slug` con `visibility == "list"` que devuelve `codex debug models` con el binario y el `CODEX_HOME` del perfil en uso (vacío si falla, sin afectar al resto del estado). `review` es la configuración del perfil activo: backend, endpoints, endpoint activo y límites; nunca contiene una clave. |
-| `ai_update_settings` | `patch: { tabId?: string, enabled?: boolean, choice?: string, profile?: "personal" \| "empresa", providerEnabled?: { id, enabled }, binaryPath?: { id, path }, isolated?: boolean, maxContextBytes?: number, review?: ReviewSettings }` | `AiState` (se guarda en `ai-settings.json`, escritura atómica). `review` se guarda en el perfil seleccionado por `profile` (o el activo) y usa `{ backend: "cli" \| "anthropic" \| "openAiCompat", endpoints: [{ id, label, backend, baseUrl, model, requiresApiKey, jsonMode: "schema" \| "object" \| "none", maxOutputTokens }], activeEndpoint, maxInputTokensPerCall, maxTotalInputTokens, maxFiles, concurrency }`. Un `http://` remoto devuelve `AI_ENDPOINT_INVALID`; HTTP solo se acepta en loopback. `concurrency` se acota a 8; con CLI el tope efectivo es 2 procesos para no saturar Codex. |
+| `ai_update_settings` | `patch: { tabId?: string, enabled?: boolean, choice?: string, profile?: "personal" \| "empresa", providerEnabled?: { id, enabled }, binaryPath?: { id, path }, isolated?: boolean, maxContextBytes?: number, review?: ReviewSettings }` | `AiState` (se guarda en `ai-settings.json`, escritura atómica). `review` se guarda en el perfil seleccionado por `profile` (o el activo) y usa `{ backend: "cli" \| "anthropic" \| "openAiCompat", endpoints: [{ id, label, backend, baseUrl, model, requiresApiKey, jsonMode: "schema" \| "object" \| "none", maxOutputTokens }], activeEndpoint, maxFiles, concurrency }`. Un `http://` remoto devuelve `AI_ENDPOINT_INVALID`; HTTP solo se acepta en loopback. `concurrency` se acota a 8; con CLI el tope efectivo es 2 procesos para no saturar Codex. Los campos antiguos `maxInputTokensPerCall` y `maxTotalInputTokens` se ignoran al leer `ai-settings.json`. |
 | `ai_set_api_key` | `{ profile, endpointId, key }` | `boolean`: guarda la clave en el llavero. No la devuelve y no la escribe en ajustes, eventos ni errores. |
 | `ai_set_session_api_key` | `{ profile, endpointId, key }` | `boolean`: guarda la clave solo en memoria para esta ejecución. Si el llavero falla pero hay clave de sesión, se usa esa; si tampoco la hay se devuelve `AI_KEYRING_UNAVAILABLE`. `AI_API_KEY_MISSING` queda reservado para un llavero operativo sin entrada. |
 | `ai_delete_api_key` | `{ profile, endpointId }` | `boolean`: borra la clave del llavero y la copia de sesión de ese perfil/endpoint. |
@@ -292,13 +292,14 @@ La IA **solo propone**: nunca hace commit ni toca el repo. La UI **nunca** lee e
 | `ai_login` | `request: { tabId?: string, profile?: "personal" \| "empresa", provider: string, launch?: boolean }` | `AiLoginInfo { provider, profile, command: string \| null, shell: "posix" \| "cmd", configDir: string \| null, isolated, sharesLogin, launched, verified, note: string \| null }` |
 | `ai_generate_pull_request` | `tabId, options?: { base?: string \| null, template?: string \| null, language?: "auto" \| "es" \| "en" }` | `AiPullRequestSuggestion { title, body, provider, commandSummary, repoRevision, base, head, commitCount }` |
 | `ai_resolve_conflict` | `tabId, path: GitPath` | `AiConflictSuggestion { path: GitPath, content: string, rationale: string \| null, provider: string, commandSummary: string, repoRevision: number }`: el archivo **completo** resuelto, sin escribir nada |
-| `ai_commit_report` | `tabId, sha: string` | `AiCommitReport { markdown, sha, subject, provider, commandSummary, filesChanged, truncated, repoRevision }`: informe de cambios de ese commit (solo propuesta; no escribe nada) |
+| `ai_commit_report` | `tabId, sha: string, selection?: AiRunSelection \| null` | `AiCommitReport { markdown, sha, subject, provider, commandSummary, filesChanged, repoRevision }`: informe de cambios de ese commit (solo propuesta; no escribe nada). No aplica el tope de contexto `max_context_bytes`. |
 | `save_commit_report` | `tabId, fileName: string, markdown: string` | `SavedReport { path, bytes }`: escribe `<repo>/informes-cambios/<fileName>` (nombre validado, nunca sobrescribe → `CONFLICT`) |
 | `pr_conflicts` | `tabId, id: number` | `PrConflicts { number, base, head, baseSha, headSha, files: PrConflictFile[], truncated, tab }` con `PrConflictFile { path, ours, theirs, base, binary }`: `git fetch` + `git merge-tree`, sin tocar el árbol de trabajo |
 | `ai_pr_conflict_options` | `tabId, id: number, path: string` | `AiPrConflictOptions { path, options: PrConflictOption[], provider, commandSummary, repoRevision }` con `PrConflictOption { title, content, rationale }`: hasta 3 alternativas, solo propuesta |
 | `pr_apply_conflicts` | `tabId, id: number, resolutions: [{ path, content }]` | `PrConflictApplied { done, branch, files, mergeReady }`: **confirmación nativa**; checkout de la rama de la PR, merge de la base, ficheros escritos y preparados. No hace commit ni push |
 
 Reglas:
+- `AiRunSelection` (opcional; `null` = ajustes guardados): `{ provider: string | null, model: string | null, effort: "low" | "medium" | "high" | null }`. Vale solo para esa ejecución y no se guarda en Ajustes. Lo usan `ai_commit_report` y `ai_review_pull_request` (`options.selection`). `provider` es `claude`, `codex` o `copilot`; si se elige `model`, hace falta `provider` (salvo en la revisión con endpoint HTTP, donde solo se usan `model` y `effort`). Un modelo no válido devuelve `INVALID_MODEL`. En HTTP el esfuerzo se traduce a `output_config.effort` (Anthropic) o `reasoning_effort` (compatible con OpenAI), sin verificar. Sin esfuerzo no se envía ningún parámetro nuevo.
 - Genera el mensaje a partir del **diff preparado (staged)**. Sin nada preparado: `AI_NO_STAGED_CHANGES`.
 - Primer uso por perfil y proveedor: Rust abre un **diálogo nativo** de consentimiento (qué se envía, a quién, tamaño). Si el usuario rechaza: `AI_CONSENT_REQUIRED`. El consentimiento se guarda por perfil y proveedor.
 - `language: "auto"` imita el idioma y el estilo de los últimos commits del repo (asuntos de los últimos 20, incluidos en la vista previa).
@@ -309,7 +310,7 @@ Reglas:
 - **Estado de verificación de los proveedores**: `ProviderId::verified_with()` devuelve la versión del CLI con la que se verificaron flags, transporte del prompt y formato de salida (`claude 2.1.319`, `GitHub Copilot CLI 1.0.112`, 2026-11-14) y `is_experimental()` es `true` **solo** para Codex. `ProviderStatus` expone `experimental` y `verified_with` para que ningún texto de la UI publique Copilot como experimental (`docs/ia-copilot.md`).
 
 Comportamiento de `ai_generate_commit_message` (el comando que genera asunto y descripción; no existe un `propose_commit_message` aparte):
-- **Contexto**: Rust lee `diff --staged` y hasta 20 asuntos recientes (`git log`); excluye sensibles, binarios y archivos que por sí solos superan el tope (`max_context_bytes`, 100 000 por defecto); redacta secretos. Si lo que queda supera el tope: `AI_CONTEXT_TOO_LARGE` sin lanzar el CLI. El prompt viaja por **stdin**, nunca por argv.
+- **Contexto**: Rust lee `diff --staged` y hasta 20 asuntos recientes (`git log`); excluye sensibles, binarios y archivos que por sí solos superan el tope (`max_context_bytes`, 100 000 por defecto); redacta secretos. Si lo que queda supera el tope: `AI_CONTEXT_TOO_LARGE` sin lanzar el CLI. El informe de un commit y la revisión de PR no aplican este tope. El prompt viaja por **stdin**, nunca por argv.
 - **Convención** (en el prompt): asunto imperativo ≤ 72 caracteres; en español salvo que `language`/historial reciente indiquen otro idioma o Conventional Commits (`style`); descripción en párrafos o viñetas.
 - **Orden de comprobaciones y errores**: IA desactivada → `AI_DISABLED`; nada preparado → `AI_NO_STAGED_CHANGES`; todo sensible → `AI_SENSITIVE_FILE`; demasiado grande → `AI_CONTEXT_TOO_LARGE`; sin proveedor habilitado e instalado → `AI_NOT_INSTALLED` (o el error de «ningún proveedor»); consentimiento rechazado → `AI_CONSENT_REQUIRED`; el CLI tarda más de 120 s → `AI_TIMEOUT`; salida ilegible → `AI_BAD_OUTPUT`; sin sesión → `AI_NOT_LOGGED_IN`; cuota → `AI_QUOTA`; cancelada → `CANCELLED`; otro fallo del CLI → `COMMAND_FAILED`.
 - **Una sola generación por pestaña**: una nueva cancela la anterior (que termina con `CANCELLED`). `ai_cancel(tabId)` y `cancel_operation(tabId, operationId)` matan el proceso hijo. Cerrar la pestaña o salir de la app también cancela.
@@ -324,7 +325,7 @@ Comportamiento de `ai_generate_commit_message` (el comando que genera asunto y d
 - **Codex**: `CODEX_HOME` según la documentación, **NO verificado** (CLI no instalado en la máquina de desarrollo). `ProviderState.isolationVerified = false` y la UI lo dice.
 - **Copilot**: **verificado que no se puede aislar el login** (`copilot 1.0.112`, 2026-11-14): `COPILOT_HOME` mueve configuración y estado, pero el token OAuth vive en el almacén de credenciales del sistema y la sesión sigue activa con un `COPILOT_HOME` vacío. Se queda **comparte login entre perfiles**: `ProviderState.sharesLogin = true`, la UI lo avisa en Ajustes y en el login, y Ariadna solo controla si se permite el proveedor, no con qué cuenta. `COPILOT_HOME` **no se inyecta** (daría a entender un aislamiento que no existe).
 
-**Argumentos por proveedor (`crates/ariadna-ai/src/commands.rs`, único módulo que los conoce).** El prompt va **siempre por stdin**; ningún dato del repo (rama, ruta, mensaje) aparece en `argv`.
+**Argumentos por proveedor (`crates/ariadna-ai/src/commands.rs`, único módulo que los conoce).** El prompt va **siempre por stdin**; ningún dato del repo (rama, ruta, mensaje) aparece en `argv`. El esfuerzo opcional (SPIKE, **sin verificar** en los tres proveedores) se traduce a: Claude `--effort <low|medium|high>`; Codex `-c model_reasoning_effort=<low|medium|high>` antes del marcador `-`; Copilot `--effort <low|medium|high>`. Sin esfuerzo elegido no se añade ningún argumento.
 - **Claude** (`claude 2.1.319`): `-p --output-format json --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence --permission-mode plan`.
 - **Codex**: `exec --json --sandbox read-only --skip-git-repo-check -` (**NO VERIFICADO**: CLI no instalado). Para los modelos visibles del desplegable se usa `debug models` con el binario y el `CODEX_HOME` del perfil en uso.
 - **Copilot** (`copilot 1.0.112`, verificado el 2026-11-14): `--output-format json --no-ask-user --disable-builtin-mcps --disable-client-telemetry --deny-tool shell write read url memory task --available-tools ariadna-no-tools --no-auto-update`, **sin `-p`**. Con stdin canalizado (no TTY) y sin `--prompt`, el CLI usa el texto de stdin como prompt: es la única forma verificada. **`-p -` no sirve**: manda el literal «-» al modelo, que entonces se pone a explorar el directorio con herramientas (se le vio leer el propio fichero del prompt). El modelo no ve ninguna herramienta: `--available-tools` con un nombre inexistente deja el catálogo vacío (la lista sin valores la ignora) y `--deny-tool` es la segunda barrera (`shell`, `write`, `read`, `url`, `memory`, `task`). Comprobado pidiéndole ejecutar shell y escribir un fichero: cero llamadas a herramientas y el fichero no se crea. `--no-auto-update` evita que una generación descargue una versión nueva del CLI. La salida es **JSONL**: el texto final está en `assistant.message.data.content`, los errores en `session.error` y el cierre en `result.exitCode`; el resto (`session.start`, `assistant.idle`, `assistant.message_delta`, `session.usage_checkpoint`…) se ignora. La nota de transparencia lleva las peticiones premium y los tokens que declara el CLI.
@@ -345,7 +346,7 @@ Comportamiento de `ai_generate_commit_message` (el comando que genera asunto y d
 
 | Comando | Argumentos | Devuelve |
 |---|---|---|
-| `ai_review_pull_request` | `tabId, id: number, options?: { includeNits: boolean, minSeverity: "critical" \| "major" \| "minor" \| "nit", language: string \| null, customInstructions?: string \| null }` | `AiReviewReport` — informe completo de la revisión (veredicto de checks, síntesis, walkthrough por fichero y comentarios por línea ya validados y anclados al diff; ver forma abajo) |
+| `ai_review_pull_request` | `tabId, id: number, options?: { includeNits: boolean, minSeverity: "critical" \| "major" \| "minor" \| "nit", language: string \| null, customInstructions?: string \| null, selection?: AiRunSelection \| null }` | `AiReviewReport` — informe completo de la revisión (veredicto de checks, síntesis, walkthrough por fichero y comentarios por línea ya validados y anclados al diff; ver forma abajo) |
 | `ai_review_cancel` | `tabId` | `boolean` — cancela la ranura «review» de esa pestaña (mata procesos CLI y aborta peticiones); no toca las generaciones de commit de la misma pestaña |
 | `ai_review_get` | `tabId, id: number` | `AiReviewReport \| null` — último informe persistido de esa PR, sin volver a llamar a la IA; lleva `stale: true` cuando la PR avanzó a otro `sourceCommit` |
 | `ai_review_forget` | `tabId, prId?: number \| null` | `number` — informes guardados borrados (de esa PR o de todas las del remoto) |
@@ -371,7 +372,7 @@ Forma de `AiReviewReport` (camelCase; `id` de comentario = hash estable de
     aiBlocking: number;             // hallazgos critical + major de la IA
   };
   synthesis: {
-    summary: string;                // Markdown (render AST, nunca {&#64;html})
+    summary: string;                // Markdown (render AST, nunca {&#64;html}); máximo 6000 caracteres
     riskLevel: "low" | "medium" | "high";
     intentMatches: "yes" | "partial" | "no" | "unknown";
     intentNotes: string | null;
@@ -380,7 +381,7 @@ Forma de `AiReviewReport` (camelCase; `id` de comentario = hash estable de
     highlights: string[];
   };
   files: { path: string; walkthrough: string; changeKind: string | null; additions: number | null; deletions: number | null; status: "reviewed" | "failed" | "truncated" }[];
-                                     // incluye los omitidos, con su motivo en `walkthrough`
+                                     // incluye los omitidos, con su motivo en `walkthrough`; walkthrough máximo 4000 caracteres por bloque
   comments: AiReviewComment[];
   stats: { files: number; blocks: number; inputTokens: number; outputTokens: number; durationMs: number; truncated: boolean };
   excluded: string[];               // sensibles + ignorados: no se enviaron al modelo
@@ -399,9 +400,11 @@ Comportamiento:
   de los work items enlazados, políticas, builds de `refs/pull/{id}/merge` (con la primera
   tarea fallida de su timeline) y estados de la PR → pipeline de `ariadna-review`
   (excluye sensibles/ignorados, trocea, valida, ancla y sintetiza) con el CLI configurado
-  (perfil, modelo y consentimiento de `AiService`) → informe, guardado en `pr-reviews/`
-  por (remoto, PR). Requiere un proveedor con `capabilities.ai_review` (solo Azure DevOps
-  hoy): si no, `POLICY`.
+  (perfil, modelo y consentimiento de `AiService`, o la selección de esta ejecución) o el
+  endpoint HTTP activo → informe, guardado en `pr-reviews/` por (remoto, PR). La síntesis se
+  pide siempre que haya bloques, también con uno solo. La revisión no aplica el tope de
+  contexto `max_context_bytes` ni tiene tope total de tokens de entrada. Requiere un proveedor
+  con `capabilities.ai_review` (solo Azure DevOps hoy): si no, `POLICY`.
 - **Degradación honesta**: si el detalle de work items falla por permisos (401/403,
   `AUTH`), la revisión sigue con los enlaces básicos del detalle. Sin `Build (Read)`, el
   veredicto queda `unknown` (cuando nada anterior lo decide) y `checks.local` incluye
@@ -409,8 +412,10 @@ Comportamiento:
   `kind: "Status"` dentro de `checks.azure` y cuentan para el veredicto (fallido → `fail`,
   pendiente → `pending`). Si la consulta falla (401/403/404 o respuesta inválida), el
   veredicto queda `unknown` y `checks.local` incluye `statuses-unknown` con el motivo; una
-  lista vacía válida no cuenta y puede dar `pass`. Si la PR supera el tope global de tokens
-  de entrada, error `AI_REVIEW_TOO_LARGE` (no se envía nada).
+  lista vacía válida no cuenta y puede dar `pass`. El error `AI_REVIEW_TOO_LARGE` queda
+  reservado en el motor: la app fija el tope total de tokens de entrada en el máximo
+  (`u32::MAX`), así que no se dispara por tokens; se conservan el máximo de ficheros y la
+  concurrencia.
 - La revisión corre en su **propia ranura de cancelación** (plan §3.9): no pisa ni es
   pisada por el «Generar mensaje de commit» de la misma pestaña (`ai_cancel` solo toca la
   ranura de generaciones). Cerrar la pestaña o salir de la app cancela todas las ranuras,
@@ -428,8 +433,9 @@ Comportamiento:
 Errores propios (además de los del resto de la IA: `AI_DISABLED`, `AI_CONSENT_REQUIRED`,
 `AI_QUOTA`…):
 
-- `AI_REVIEW_TOO_LARGE`: la PR supera los topes de la revisión (ficheros o tokens de
-  entrada); no se envía nada al proveedor.
+- `AI_REVIEW_TOO_LARGE`: reservado en el motor (`ariadna-review`) para el tope total de
+  tokens de entrada; la revisión lanzada desde la app no lo aplica, pero si el motor lo
+  devolviera no se envía nada al proveedor.
 - `AI_REVIEW_PARTIAL`: **informativo, no aborta** — la revisión quedó incompleta
   (cancelada o con bloques fallidos); viaja en el evento `finished`, no como rechazo de la
   promesa (que devuelve el informe parcial). Su `detail` resume cuántos bloques fallaron y

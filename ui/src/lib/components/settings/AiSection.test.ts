@@ -24,6 +24,14 @@ async function setup(scenario?: string) {
 }
 
 describe('Ajustes: revisión de PR por HTTP', () => {
+  it('muestra solo los límites de ficheros y concurrencia', async () => {
+    const { review } = await setup();
+    expect(within(review).queryByText('Tokens de entrada por llamada')).toBeNull();
+    expect(within(review).queryByText('Tokens de entrada totales')).toBeNull();
+    expect(within(review).getByText('Ficheros por revisión')).toBeInTheDocument();
+    expect(within(review).getByText('Peticiones simultáneas')).toBeInTheDocument();
+  });
+
   it('parte del backend CLI y explica el consentimiento antes de enviar el diff', async () => {
     const { review } = await setup();
     expect(within(review).getByRole('radio', { name: 'CLI' })).toBeChecked();

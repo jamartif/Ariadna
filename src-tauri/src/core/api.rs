@@ -410,6 +410,15 @@ pub struct AiReviewSuggestion {
     pub language: Option<String>,
 }
 
+/// Selección opcional de proveedor, modelo y esfuerzo para una ejecución concreta.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiRunSelection {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<ariadna_ai::ReasoningEffort>,
+}
+
 /// Opciones de `ai_review_pull_request`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -422,6 +431,8 @@ pub struct AiReviewOptions {
     pub language: Option<String>,
     /// Instrucciones del equipo (`.ariadna/review.md` de la rama destino), si las hay.
     pub custom_instructions: Option<String>,
+    /// Proveedor, modelo y esfuerzo para esta ejecución; `None` = los ajustes guardados.
+    pub selection: Option<AiRunSelection>,
 }
 
 impl Default for AiReviewOptions {
@@ -431,6 +442,7 @@ impl Default for AiReviewOptions {
             min_severity: AiReviewSeverity::Minor,
             language: None,
             custom_instructions: None,
+            selection: None,
         }
     }
 }
@@ -689,7 +701,8 @@ pub struct AiState {
     pub profile: AiProfileInfo,
     pub choice: ProviderChoice,
     pub providers: Vec<AiProviderState>,
-    /// Tope de bytes de contexto que se envía a la IA (lo usa el informe de cambios).
+    /// Tope de bytes de contexto del mensaje de commit, la descripción de PR y la resolución
+    /// de conflictos. El informe de un commit y la revisión de PR no usan este tope.
     pub max_context_bytes: usize,
     pub review: ReviewSettings,
 }
@@ -723,7 +736,8 @@ pub struct AiSettingsPatch {
     pub model: Option<ModelPatch>,
     /// Aislar (o no) el login del perfil activo por proveedor.
     pub isolated: Option<bool>,
-    /// Tope de bytes de contexto que se manda a la IA (informe de cambios incluido).
+    /// Tope de bytes de contexto del mensaje de commit, la descripción de PR y la resolución
+    /// de conflictos. El informe de un commit y la revisión de PR no usan este tope.
     pub max_context_bytes: Option<usize>,
     /// Configuración completa del backend HTTP de revisión. No contiene claves.
     pub review: Option<ReviewSettings>,
@@ -756,8 +770,6 @@ pub struct AiCommitReport {
     pub provider: String,
     pub command_summary: String,
     pub files_changed: usize,
-    /// `true` si el diff se recortó al tope de contexto.
-    pub truncated: bool,
     pub repo_revision: u64,
 }
 

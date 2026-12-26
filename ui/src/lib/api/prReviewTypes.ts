@@ -9,7 +9,7 @@
  */
 
 import type { PrCheckStatus, PrDiffSide, PrPolicyCheck, PrThreadAnchor } from './prTypes';
-import type { ApiErrorShape } from './types';
+import type { AiRunSelection, ApiErrorShape } from './types';
 import { arr, bool, either, int, nullable, num, obj, oneOf, str, type Errors } from './validate';
 import { prPolicyCheck, prThreadAnchor } from './validatePr';
 
@@ -54,6 +54,7 @@ export interface AiReviewOptions {
   includeNits: boolean;
   minSeverity: AiReviewSeverity;
   language: string | null;
+  selection: AiRunSelection | null;
 }
 
 // ---- Informe (§3.6) --------------------------------------------------------------------
@@ -275,7 +276,14 @@ export const aiReviewReport = obj({
 export const aiReviewOptions = obj({
   includeNits: bool,
   minSeverity: oneOf('critical', 'major', 'minor', 'nit'),
-  language: nullable(str)
+  language: nullable(str),
+  selection: nullable(
+    obj({
+      provider: nullable(str),
+      model: nullable(str),
+      effort: nullable(oneOf('low', 'medium', 'high'))
+    })
+  )
 });
 
 const errorShape = obj({ code: str, message: str }, { detail: nullable(str), reason: nullable(str) });

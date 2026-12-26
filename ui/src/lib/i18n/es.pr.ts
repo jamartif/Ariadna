@@ -341,6 +341,7 @@ export const esPr = {
   'pr.aiReview.intent.no': 'No cumple lo que promete la PR',
   'pr.aiReview.intent.unknown': 'No se puede valorar si cumple la PR',
   'pr.aiReview.missingTests': 'Tests que faltan',
+  'pr.aiReview.highlights': 'Puntos destacados',
   'pr.aiReview.walkthrough': 'Recorrido por fichero',
   'pr.aiReview.walkthrough.rest': 'Otros cambios',
   'pr.aiReview.excluded': 'Excluidos del envío',

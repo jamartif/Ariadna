@@ -107,6 +107,9 @@ impl LlmBackend for AnthropicBackend {
             }]);
             body["tool_choice"] = json!({ "type": "tool", "name": "report_file_review" });
         }
+        if let Some(effort) = self.client.effort() {
+            body["output_config"] = json!({ "effort": effort.as_str() });
+        }
         let response = self
             .client
             .checked(self.client.post_anthropic(url, &key, &body), &key)
