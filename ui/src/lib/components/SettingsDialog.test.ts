@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toasts } from '$lib/stores/toasts.svelte';
 import { settingsUi } from '$lib/stores/settingsPanel.svelte';
 import { loadedTab, mockApi, resetGlobals } from '../../test/helpers';
+import type { AiState } from '$lib/api/types';
 import SettingsDialog from './SettingsDialog.svelte';
 import BranchRail from './BranchRail.svelte';
 import { branchesOf } from '$lib/stores/branches.svelte';
@@ -386,6 +387,31 @@ describe('Ajustes: IA con perfiles aislados, cuenta e inicio de sesión (alpha.2
     await userEvent.type(input2, 'dos palabras{Enter}');
     expect(within(codex).getByRole('alert')).toHaveTextContent('Nombre no válido');
     expect((await api.aiState('tab-ariadna')).providers.find((x) => x.id === 'codex')!.model).toBe('o3');
+  });
+
+  it('con Codex sin modelos conocidos ofrece solo el del CLI y «Otro…», y guarda o3', async () => {
+    const api = mockApi();
+    const withoutCodexModels = (st: AiState): AiState => ({
+      ...st,
+      providers: st.providers.map((p) => (p.id === 'codex' ? { ...p, models: [] } : p))
+    });
+    const aiState = api.aiState.bind(api);
+    const aiUpdateSettings = api.aiUpdateSettings.bind(api);
+    api.aiState = async (tabId) => withoutCodexModels(await aiState(tabId));
+    api.aiUpdateSettings = async (patch) => withoutCodexModels(await aiUpdateSettings(patch));
+    render(SettingsDialog, { props: { api, tabId: 'tab-ariadna', onclose: vi.fn() } });
+    await screen.findByLabelText('Idioma');
+    await userEvent.click(tab('Inteligencia artificial'));
+    const codex = (await screen.findByText('Codex')).closest('.provwrap') as HTMLElement;
+    const codexSel = within(codex).getByLabelText('Modelo de Codex');
+    await waitFor(() => expect(codexSel).toBeEnabled());
+    expect(within(codexSel).getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).toEqual(['', '__other']);
+
+    await userEvent.selectOptions(codexSel, '__other');
+    const input = within(codex).getByLabelText('Nombre del modelo');
+    await userEvent.type(input, 'o3{Enter}');
+    await waitFor(() => expect(within(codex).queryByLabelText('Nombre del modelo')).toBeNull());
+    await waitFor(() => expect(codexSel).toHaveValue('o3'));
   });
 
   it('Empresa aísla la sesión de cada CLI que lo permite y avisa de Copilot, que comparte login', async () => {

@@ -8,8 +8,8 @@ usa [versionado semántico](https://semver.org/lang/es/).
 ## [Sin publicar]
 
 ### Cambiado
-- **Desplegable de modelos de Codex en Ajustes**: Codex ofrece una lista de modelos (`gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`) en el desplegable de Ajustes › IA y el campo de texto queda solo para «Otro…».
-- **Desplegable de modelo en el diálogo de activación de la IA**: al elegir un CLI concreto se puede escoger su modelo (o «El del CLI») y se guarda junto al perfil y el proveedor.
+- **Desplegable de modelos de Codex en Ajustes**: Codex ofrece en el desplegable de Ajustes › IA los modelos visibles que devuelve `codex debug models` con el binario y el directorio de configuración del perfil en uso, en el orden del CLI. Si la consulta falla, quedan «El del CLI (por defecto)» y «Otro…», sin lista fija de respaldo.
+- **Desplegable de modelo en el diálogo de activación de la IA**: al elegir un CLI concreto se puede escoger su modelo (o «El del CLI», o «Otro…» para escribir su nombre) y se guarda junto al perfil y el proveedor.
 
 ## [0.1.0-alpha.20] - 2026-12-03
 

@@ -90,7 +90,7 @@ export const enSettings: Record<keyof typeof esSettings, string> = {
   'settings.ai.modelOther': 'Other… (type it in)',
   'settings.ai.modelName': 'Model name',
   'settings.ai.modelPlaceholder': 'e.g. sonnet-4-5',
-  'settings.ai.modelHint': 'Passed to {name} as --model. No CLI publishes its model list: the names above are known aliases and anything else is typed by hand.',
+  'settings.ai.modelHint': 'Model {name} will use. If it is not in the list, choose “Other…” and type its name.',
   'settings.ai.modelInvalid': 'Invalid name: only letters, digits and - _ . : / (64 max).',
   'settings.ai.disabledByProfile': 'Disabled in the {profile} profile',
   'settings.ai.consented': 'Consent given',

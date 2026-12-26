@@ -42,6 +42,40 @@ fn ok_script(dump: &Path) -> String {
     )
 }
 
+/// Escribe un `codex` falso ejecutable. Responde a `--version`; con `debug models` guarda el
+/// valor de `CODEX_HOME` en `seen` y ejecuta `body`.
+fn fake_codex(dir: &Path, seen: &Path, body: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("codex");
+    let script = format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"codex-cli 9.9.9 (fake)\"; exit 0; fi\n\
+         if [ \"$1\" = \"debug\" ] && [ \"$2\" = \"models\" ]; then\n\
+         printf '%s' \"$CODEX_HOME\" > '{seen}'\n\
+         {body}\n\
+         exit 0\n\
+         fi\n",
+        seen = seen.display()
+    );
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+async fn configure_codex(ai: &Ai, bin: &Path) -> crate::core::api::AiState {
+    patch(
+        ai,
+        AiSettingsPatch {
+            binary_path: Some(BinaryPathPatch {
+                id: "codex".into(),
+                path: Some(bin.to_string_lossy().into_owned()),
+            }),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await
+}
+
 struct Ai {
     env: Env,
     repo: PathBuf,
@@ -1545,4 +1579,150 @@ async fn el_informe_solo_se_escribe_en_el_repo_cuando_lo_pides() {
             .unwrap_err();
         assert_eq!(e.code, "INVALID_REFERENCE", "{bad}: {e:?}");
     }
+}
+
+// --- Modelos de Codex desde el CLI -------------------------------------------------------
+
+#[tokio::test]
+async fn codex_ofrece_solo_los_modelos_visibles_en_orden() {
+    let ai = Ai::new(ok_script).await;
+    let seen = ai.env.root.join("codex-home.txt");
+    let codex = fake_codex(
+        &ai.bin_dir,
+        &seen,
+        r#"printf '%s\n' '{"models":[{"slug":"gpt-oculto","visibility":"hide"},{"slug":"gpt-visible-2","visibility":"list"},{"slug":"gpt-visible-1","visibility":"list"}]}'"#,
+    );
+    let st = configure_codex(&ai, &codex).await;
+    assert_eq!(
+        by_state(&st, "codex").models,
+        vec!["gpt-visible-2".to_owned(), "gpt-visible-1".to_owned()]
+    );
+    assert!(by_state(&st, "claude")
+        .models
+        .contains(&"sonnet".to_owned()));
+}
+
+#[tokio::test]
+async fn si_debug_models_falla_codex_queda_sin_modelos_y_el_estado_sigue_bien() {
+    let ai = Ai::new(ok_script).await;
+    let seen = ai.env.root.join("codex-home.txt");
+    let codex = fake_codex(&ai.bin_dir, &seen, "exit 1");
+    let st = configure_codex(&ai, &codex).await;
+    let codex_state = by_state(&st, "codex");
+    assert!(codex_state.models.is_empty());
+    assert_eq!(codex_state.availability, "available");
+    assert!(codex_state.hint.is_none());
+    let again = ai.env.core.ai_state(&ai.tab).await.unwrap();
+    assert!(by_state(&again, "codex").models.is_empty());
+    assert_eq!(by_state(&again, "codex").availability, "available");
+    assert!(by_state(&again, "claude")
+        .models
+        .contains(&"sonnet".to_owned()));
+}
+
+#[tokio::test]
+async fn codex_sin_instalar_no_ofrece_modelos() {
+    let ai = Ai::new(ok_script).await;
+    let st = ai.env.core.ai_state(&ai.tab).await.unwrap();
+    assert!(by_state(&st, "codex").models.is_empty());
+}
+
+#[tokio::test]
+async fn los_modelos_de_codex_usan_el_codex_home_del_perfil_empresa() {
+    let ai = Ai::new(ok_script).await;
+    let seen = ai.env.root.join("codex-home.txt");
+    let codex = fake_codex(
+        &ai.bin_dir,
+        &seen,
+        r#"printf '%s\n' '{"models":[{"slug":"gpt-visible","visibility":"list"}]}'"#,
+    );
+    let st = patch(
+        &ai,
+        AiSettingsPatch {
+            profile: Some("empresa".into()),
+            binary_path: Some(BinaryPathPatch {
+                id: "codex".into(),
+                path: Some(codex.to_string_lossy().into_owned()),
+            }),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await;
+    let empresa = ai
+        .env
+        .core
+        .inner
+        .ai
+        .profiles_dir()
+        .join("empresa")
+        .join("codex");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        empresa.to_string_lossy()
+    );
+    assert!(
+        empresa.is_dir(),
+        "el directorio aislado se crea al consultar"
+    );
+    assert_eq!(
+        by_state(&st, "codex").models,
+        vec!["gpt-visible".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn los_modelos_de_codex_en_personal_no_fijan_codex_home() {
+    let ai = Ai::new(ok_script).await;
+    let seen = ai.env.root.join("codex-home.txt");
+    let codex = fake_codex(
+        &ai.bin_dir,
+        &seen,
+        r#"printf '%s\n' '{"models":[{"slug":"gpt-visible","visibility":"list"}]}'"#,
+    );
+    let st = configure_codex(&ai, &codex).await;
+    let personal = ai
+        .env
+        .core
+        .inner
+        .ai
+        .profiles_dir()
+        .join("personal")
+        .join("codex");
+    let got = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(got, std::env::var("CODEX_HOME").unwrap_or_default());
+    assert_ne!(got, personal.to_string_lossy().into_owned());
+    assert!(!personal.exists());
+    assert_eq!(
+        by_state(&st, "codex").models,
+        vec!["gpt-visible".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn un_modelo_de_codex_fuera_del_catalogo_se_conserva() {
+    let ai = Ai::new(ok_script).await;
+    let seen = ai.env.root.join("codex-home.txt");
+    let codex = fake_codex(
+        &ai.bin_dir,
+        &seen,
+        r#"printf '%s\n' '{"models":[{"slug":"gpt-visible","visibility":"list"}]}'"#,
+    );
+    let st = patch(
+        &ai,
+        AiSettingsPatch {
+            binary_path: Some(BinaryPathPatch {
+                id: "codex".into(),
+                path: Some(codex.to_string_lossy().into_owned()),
+            }),
+            model: Some(crate::core::api::ModelPatch {
+                id: "codex".into(),
+                model: Some("o3".into()),
+            }),
+            ..AiSettingsPatch::default()
+        },
+    )
+    .await;
+    let codex_state = by_state(&st, "codex");
+    assert_eq!(codex_state.model.as_deref(), Some("o3"));
+    assert_eq!(codex_state.models, vec!["gpt-visible".to_owned()]);
 }
