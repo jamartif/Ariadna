@@ -88,7 +88,7 @@ export const esSettings = {
   'settings.ai.modelOther': 'Otro… (escribir a mano)',
   'settings.ai.modelName': 'Nombre del modelo',
   'settings.ai.modelPlaceholder': 'p. ej. sonnet-4-5',
-  'settings.ai.modelHint': 'Se pasa como --model a {name}. Ningún CLI publica su lista de modelos: los nombres de arriba son alias conocidos y el resto se escribe a mano.',
+  'settings.ai.modelHint': 'Modelo que usará {name}. Si no aparece en la lista, elige «Otro…» y escribe su nombre.',
   'settings.ai.modelInvalid': 'Nombre no válido: solo letras, números y - _ . : / (máximo 64).',
   'settings.ai.disabledByProfile': 'Desactivado en el perfil {profile}',
   'settings.ai.consented': 'Consentimiento dado',

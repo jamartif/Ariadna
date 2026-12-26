@@ -514,7 +514,8 @@ export interface ProviderState {
   isolationVerified: boolean;
   /** Modelo elegido en Ajustes para este proveedor (`null` = el que use el CLI). */
   model: string | null;
-  /** Alias que se ofrecen en el desplegable; ninguno de los CLI publica la lista completa. */
+  /** Modelos que se ofrecen en el desplegable: alias conocidos de Claude y Copilot, y en Codex
+   * los visibles de `codex debug models` (vacío si la consulta falla). */
   models: string[];
 }
 

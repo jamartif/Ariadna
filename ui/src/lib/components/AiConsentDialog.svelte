@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { t } from '$lib/i18n';
-  import type { AiChoice, AiProfileKind } from '$lib/api/types';
+  import type { AiChoice, AiProfileKind, AiSettingsPatch } from '$lib/api/types';
   import type { AiController } from '$lib/stores/ai.svelte';
   import { toasts } from '$lib/stores/toasts.svelte';
+  import { MODEL_RE } from '$lib/util/aiModel';
   import { focusTrap } from '$lib/util/focusTrap';
   import Icon from './Icon.svelte';
 
@@ -12,7 +13,12 @@
   // Borrador local: la elección de proveedor no se guarda hasta pulsar el botón principal.
   let profile = $state<AiProfileKind>('personal');
   let choice = $state<AiChoice>('auto');
+  let modelDraft = $state<Record<string, string>>({});
+  let manualModel = $state<Record<string, boolean>>({});
+  let modelProblem = $state<Record<string, string | null>>({});
   let saving = $state(false);
+  let switching = $state(false);
+  let dialogEl = $state<HTMLDivElement>();
   let seeded = false;
 
   // Se parte de lo guardado en cuanto se conoce (una sola vez: luego manda el borrador).
@@ -35,13 +41,68 @@
   // Al cambiar de perfil Rust devuelve otro conjunto de proveedores habilitados.
   async function pickProfile(kind: AiProfileKind) {
     profile = kind;
-    if (ai.state && ai.state.profile.kind !== kind) await ai.setProfile(kind);
+    if (!ai.state || ai.state.profile.kind === kind) return;
+    dialogEl?.focus();
+    switching = true;
+    try {
+      await ai.setProfile(kind);
+      if (ai.state) profile = ai.state.profile.kind;
+      const next = { ...modelDraft };
+      for (const p of ai.state?.providers ?? []) {
+        const draft = next[p.id];
+        if (
+          draft !== undefined &&
+          !manualModel[p.id] &&
+          draft !== '' &&
+          !p.models.includes(draft) &&
+          draft !== p.model
+        ) {
+          delete next[p.id];
+        }
+      }
+      modelDraft = next;
+    } finally {
+      switching = false;
+      await tick();
+      if (dialogEl?.isConnected && document.activeElement === dialogEl) {
+        dialogEl.querySelector<HTMLInputElement>('input[name="ai-profile"]:checked')?.focus();
+      }
+    }
+  }
+
+  function selectModel(id: string, value: string) {
+    if (value === '__other') {
+      const saved = providers.find((p) => p.id === id)?.model ?? '';
+      manualModel = { ...manualModel, [id]: true };
+      modelDraft = { ...modelDraft, [id]: modelDraft[id] ?? saved };
+      return;
+    }
+    manualModel = { ...manualModel, [id]: false };
+    modelDraft = { ...modelDraft, [id]: value };
+    modelProblem = { ...modelProblem, [id]: null };
   }
 
   async function save(turnOn: boolean) {
     saving = true;
     try {
-      const ok = await ai.saveSettings({ enabled: turnOn, profile, choice });
+      const patch: AiSettingsPatch = { enabled: turnOn, profile, choice };
+      if (choice !== 'auto') {
+        const p = providers.find((x) => x.id === choice);
+        const raw = modelDraft[choice];
+        if (p && raw !== undefined) {
+          const manual = manualModel[choice] === true;
+          const draft = manual ? raw.trim() : raw;
+          if (manual && draft !== '' && !MODEL_RE.test(draft)) {
+            if (turnOn) {
+              modelProblem = { ...modelProblem, [choice]: t('settings.ai.modelInvalid') };
+              return;
+            }
+          } else if (draft !== (p.model ?? '')) {
+            patch.model = { id: choice, model: draft === '' ? null : draft };
+          }
+        }
+      }
+      const ok = await ai.saveSettings(patch);
       if (ok) {
         toasts.success(t('ai.dialog.saved'));
         onclose();
@@ -72,6 +133,7 @@
     aria-labelledby="ai-dialog-title"
     aria-describedby="ai-dialog-sub"
     tabindex="-1"
+    bind:this={dialogEl}
     use:focusTrap
     onclick={(e) => e.stopPropagation()}
     onkeydown={key}
@@ -104,7 +166,7 @@
         <div class="seg" role="radiogroup" aria-label={t('ai.dialog.profile')}>
           {#each ['personal', 'empresa'] as const as kind (kind)}
             <label class="opt" class:on={profile === kind}>
-              <input type="radio" name="ai-profile" value={kind} checked={profile === kind} onchange={() => void pickProfile(kind)} />
+              <input type="radio" name="ai-profile" value={kind} checked={profile === kind} disabled={switching} onchange={() => void pickProfile(kind)} />
               <span>{t(kind === 'personal' ? 'ai.dialog.profile.personal' : 'ai.dialog.profile.empresa')}</span>
             </label>
           {/each}
@@ -129,6 +191,50 @@
                 · {!p.enabled ? t('ai.dialog.disabledByProfile') : p.consented ? t('ai.dialog.consented') : t('ai.dialog.notConsented')}
               </span>
             </label>
+            {#if choice === p.id}
+              <div class="modelrow">
+                <label class="mini">
+                  <span>{t('settings.ai.model')}</span>
+                  <select
+                    class="field"
+                    aria-label={t('settings.ai.modelFor', { name: p.displayName })}
+                    disabled={saving || !p.enabled}
+                    value={manualModel[p.id] ? '__other' : (modelDraft[p.id] ?? p.model ?? '')}
+                    onchange={(e) => selectModel(p.id, e.currentTarget.value)}
+                  >
+                    <option value="">{t('settings.ai.modelDefault')}</option>
+                    {#each p.models as m (m)}
+                      <option value={m}>{m}</option>
+                    {/each}
+                    {#if p.model != null && !p.models.includes(p.model)}
+                      <option value={p.model}>{p.model}</option>
+                    {/if}
+                    <option value="__other">{t('settings.ai.modelOther')}</option>
+                  </select>
+                </label>
+                {#if manualModel[p.id]}
+                  <label class="mini">
+                    <span>{t('settings.ai.modelName')}</span>
+                    <input
+                      class="field"
+                      type="text"
+                      maxlength={64}
+                      placeholder={t('settings.ai.modelPlaceholder')}
+                      value={modelDraft[p.id] ?? p.model ?? ''}
+                      disabled={saving || !p.enabled}
+                      aria-invalid={modelProblem[p.id] ? 'true' : undefined}
+                      oninput={(e) => {
+                        modelDraft = { ...modelDraft, [p.id]: e.currentTarget.value };
+                        modelProblem = { ...modelProblem, [p.id]: null };
+                      }}
+                    />
+                  </label>
+                {/if}
+                {#if modelProblem[p.id]}
+                  <p class="hint bad" role="alert">{modelProblem[p.id]}</p>
+                {/if}
+              </div>
+            {/if}
           {/each}
           {#if providers.length === 0}
             <p class="hint">{t('ai.dialog.loading')}</p>
@@ -260,6 +366,10 @@
     font-weight: 600;
     box-shadow: var(--elev-1);
   }
+  .opt:has(input:disabled),
+  .opt:has(input:disabled) input {
+    cursor: not-allowed;
+  }
   .opt input,
   .prov input {
     position: absolute;
@@ -306,6 +416,27 @@
   .pmeta {
     font-size: var(--text-xs);
     color: var(--text-muted);
+  }
+  .modelrow {
+    display: grid;
+    gap: var(--space-2);
+    padding: 0 var(--space-3) var(--space-2);
+  }
+  .modelrow .mini {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .modelrow .field {
+    width: 100%;
+    min-width: 0;
+  }
+  .modelrow .hint {
+    margin: 0;
+  }
+  .modelrow .hint.bad {
+    color: var(--danger);
   }
   .state[data-state='available'] {
     color: var(--success);

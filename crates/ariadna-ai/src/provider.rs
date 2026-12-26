@@ -16,7 +16,7 @@ use ariadna_process::{CancellationToken, ProcessError, ProcessSpec};
 use async_trait::async_trait;
 
 use crate::commands::{
-    account_args, args_with_model, command_summary, prompt_via_stdin, version_args,
+    account_args, args_with_model, command_summary, models_args, prompt_via_stdin, version_args,
 };
 use crate::env::{provider_env, EnvOptions};
 use crate::models::{
@@ -25,7 +25,7 @@ use crate::models::{
     SuggestionStatus, SummaryStyle,
 };
 use crate::parse::{
-    error_from_failed_run, parse_claude_auth_status, parse_conflict_options,
+    error_from_failed_run, parse_claude_auth_status, parse_codex_models, parse_conflict_options,
     parse_conflict_proposal, parse_output, split_commit_message, strip_fences, ParsedReply,
 };
 use crate::prompt::{
@@ -39,6 +39,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 /// Tope de bytes de stdout/stderr que se conservan.
 pub const DEFAULT_MAX_OUTPUT: usize = 1024 * 1024;
+/// Tope de salida de `codex debug models`: el catálogo incluye las instrucciones
+/// completas de cada modelo y puede superar el tope general.
+pub const MODELS_MAX_OUTPUT: usize = 8 * 1024 * 1024;
 
 /// Datos de una llamada concreta.
 #[derive(Debug, Clone)]
@@ -339,6 +342,36 @@ impl CliProvider {
             ));
         }
         parse_output(id, &stdout)
+    }
+
+    /// Modelos visibles según `codex debug models`. Cualquier fallo (binario ausente,
+    /// error, timeout, cancelación, salida truncada o formato desconocido) equivale a vacío.
+    pub async fn visible_models(&self, config_dir: Option<&Path>) -> Vec<String> {
+        let Some(args) = models_args(self.cfg.id) else {
+            return Vec::new();
+        };
+        let Ok(resolved) = self.resolve() else {
+            return Vec::new();
+        };
+        let Ok(dir) = CallDir::create(&self.cfg.sandbox_dir) else {
+            return Vec::new();
+        };
+        let mut ctx = CallContext::new("");
+        ctx.config_dir = config_dir.map(Path::to_path_buf);
+        let Ok(spec) = self.spec(&resolved, &args, &dir.0, Some(&ctx)) else {
+            return Vec::new();
+        };
+        let spec = spec
+            .timeout(Some(self.cfg.version_timeout))
+            .max_output_bytes(MODELS_MAX_OUTPUT);
+        let Ok(out) = ariadna_process::run(spec, CancellationToken::new()).await else {
+            return Vec::new();
+        };
+        drop(dir);
+        if out.timed_out || out.cancelled || out.truncated || out.code != Some(0) {
+            return Vec::new();
+        }
+        parse_codex_models(&out.stdout_lossy())
     }
 
     #[allow(clippy::too_many_arguments)]

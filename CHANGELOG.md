@@ -24,6 +24,8 @@ usa [versionado semántico](https://semver.org/lang/es/).
   riesgos, posibles bugs y qué probar; la revisión de PR pide siempre la síntesis (también con
   un solo bloque), amplía el resumen a 6000 caracteres y la explicación de cada fichero a 4000
   por bloque, y muestra los puntos destacados.
+- **Desplegable de modelos de Codex en Ajustes**: Codex ofrece en el desplegable de Ajustes › IA los modelos visibles que devuelve `codex debug models` con el binario y el directorio de configuración del perfil en uso, en el orden del CLI. Si la consulta falla, quedan «El del CLI (por defecto)» y «Otro…», sin lista fija de respaldo.
+- **Desplegable de modelo en el diálogo de activación de la IA**: al elegir un CLI concreto se puede escoger su modelo (o «El del CLI», o «Otro…» para escribir su nombre) y se guarda junto al perfil y el proveedor.
 
 ### Corregido
 - **Carga del informe guardado de una PR**: si `ai_review_get` falla, el panel ya no repite la
